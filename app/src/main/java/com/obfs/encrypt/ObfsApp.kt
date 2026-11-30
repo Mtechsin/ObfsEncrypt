@@ -37,8 +37,6 @@ class ObfsApp : Application(), Configuration.Provider {
         CrashHandler.install(this)
         AppLogger.i("ObfsApp", "onCreate version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
 
-        // WorkManager auto-initializes using Configuration.Provider
-
         // Initialize app lock manager for process-wide lifecycle observation
         appLockManager.init()
     }

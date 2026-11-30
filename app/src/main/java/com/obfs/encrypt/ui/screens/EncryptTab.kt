@@ -1,8 +1,5 @@
 package com.obfs.encrypt.ui.screens
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -36,10 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,8 +48,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.obfs.encrypt.R
-import com.obfs.encrypt.crypto.EncryptionMethod
-import com.obfs.encrypt.ui.components.FilePickerLauncher
 import com.obfs.encrypt.ui.components.PickType
 import com.obfs.encrypt.viewmodel.MainViewModel
 
@@ -67,116 +60,15 @@ fun EncryptTab(
     onNavigateToHistory: () -> Unit
 ) {
     var pickType by remember { mutableStateOf(PickType.NONE) }
-    var selectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showPasswordDialog by remember { mutableStateOf(false) }
-    var selectedMethod by remember { mutableStateOf(EncryptionMethod.STANDARD) }
-    var showMethodDialog by remember { mutableStateOf(false) }
-    var showOutputDialog by remember { mutableStateOf(false) }
-    var selectedOutputUri by remember { mutableStateOf<Uri?>(null) }
-    var dialogStep by remember { mutableIntStateOf(0) }
-    
     val encryptionHistory by viewModel.encryptionHistory.collectAsState()
     val encryptedCount = encryptionHistory.size
-    val context = LocalContext.current
 
-    LaunchedEffect(selectedUris) {
-        if (selectedUris.isNotEmpty()) {
-            dialogStep = 1
-        }
-    }
-
-    LaunchedEffect(dialogStep) {
-        when (dialogStep) {
-            1 -> showOutputDialog = true
-            2 -> showMethodDialog = true
-            3 -> showPasswordDialog = true
-        }
-    }
-
-    FilePickerLauncher(pickType = pickType) { uris ->
-        pickType = PickType.NONE
-        selectedUris = uris
-    }
-
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        uri?.let {
-            context.contentResolver.takePersistableUriPermission(
-                it,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            selectedOutputUri = it
-            dialogStep = 2
-            showOutputDialog = false
-        }
-    }
-
-    if (showOutputDialog) {
-        val currentOutputUri by viewModel.currentOutputUri.collectAsState()
-        OutputLocationDialog(
-            currentOutputUri = currentOutputUri,
-            selectedUri = selectedOutputUri,
-            onSelectCustomFolder = { folderPickerLauncher.launch(null) },
-            onClearCustomFolder = {
-                selectedOutputUri = null
-                dialogStep = 2
-                showOutputDialog = false
-            },
-            onDismiss = {
-                showOutputDialog = false
-                selectedUris = emptyList()
-                dialogStep = 0
-            },
-            onConfirm = { uri ->
-                viewModel.setCurrentOutputDirectory(uri)
-                showOutputDialog = false
-                dialogStep = 2
-            }
-        )
-    }
-
-    if (showMethodDialog) {
-        EncryptionMethodDialog(
-            onDismiss = {
-                showMethodDialog = false
-                dialogStep = 1
-                showOutputDialog = true
-            },
-            onConfirm = { method ->
-                selectedMethod = method
-                showMethodDialog = false
-                dialogStep = 3
-            }
-        )
-    }
-
-    if (showPasswordDialog) {
-        PasswordDialog(
-            uris = selectedUris,
-            isFolder = selectedUris.size == 1 && selectedUris.first().path?.contains("tree") == true,
-            onDismiss = {
-                showPasswordDialog = false
-                dialogStep = 2
-                showMethodDialog = true
-            },
-            onConfirm = { password, deleteOriginal ->
-                showPasswordDialog = false
-                dialogStep = 0
-                val isFolder = selectedUris.size == 1 && selectedUris.first().path?.contains("tree") == true
-                if (isFolder) {
-                    viewModel.encryptFolderTree(selectedUris.first(), password, selectedMethod, deleteOriginal)
-                } else {
-                    viewModel.encryptFiles(selectedUris, password, selectedMethod, deleteOriginal)
-                }
-                selectedUris = emptyList()
-                onNavigateToProgress(if (isFolder) "folder" else "files")
-            },
-            showDeleteOption = true,
-            viewModel = viewModel
-        )
-    }
+    EncryptionFlowHandler(
+        viewModel = viewModel,
+        pickType = pickType,
+        onPickTypeConsumed = { pickType = PickType.NONE },
+        onNavigateToProgress = onNavigateToProgress
+    )
 
     Column(
         modifier = Modifier

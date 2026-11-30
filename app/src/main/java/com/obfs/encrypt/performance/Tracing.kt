@@ -1,6 +1,7 @@
 package com.obfs.encrypt.performance
 
 import android.os.Trace
+import android.os.Build
 
 /**
  * Performance tracing utilities for profiling app performance.
@@ -23,13 +24,15 @@ import android.os.Trace
  * ```
  */
 object TraceSection {
+    private fun isTracingEnabled(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Trace.isEnabled()
 
     /**
      * Begin a trace section.
      * Only active in debug builds or when profiling is enabled.
      */
     fun begin(sectionName: String) {
-        if (Trace.isEnabled()) {
+        if (isTracingEnabled()) {
             Trace.beginSection(sectionName)
         }
     }
@@ -38,7 +41,7 @@ object TraceSection {
      * End the current trace section.
      */
     fun end() {
-        if (Trace.isEnabled()) {
+        if (isTracingEnabled()) {
             Trace.endSection()
         }
     }
@@ -66,14 +69,14 @@ object TraceSection {
      * Check if tracing should be enabled.
      */
     fun shouldTrace(): Boolean {
-        return Trace.isEnabled()
+        return isTracingEnabled()
     }
 
     /**
      * Counter for tracking metrics.
      */
     fun setCounter(counterName: String, value: Long) {
-        if (Trace.isEnabled()) {
+        if (isTracingEnabled()) {
             Trace.setCounter(counterName, value)
         }
     }
@@ -82,13 +85,13 @@ object TraceSection {
      * Async trace for tracking operations across threads.
      */
     fun beginAsync(traceName: String, cookie: Int) {
-        if (Trace.isEnabled()) {
+        if (isTracingEnabled()) {
             Trace.beginAsyncSection(traceName, cookie)
         }
     }
 
     fun endAsync(traceName: String, cookie: Int) {
-        if (Trace.isEnabled()) {
+        if (isTracingEnabled()) {
             Trace.endAsyncSection(traceName, cookie)
         }
     }

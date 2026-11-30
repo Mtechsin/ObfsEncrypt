@@ -30,13 +30,20 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.obfs.encrypt.R
 
 @Composable
 fun FileSearchBar(
@@ -49,7 +56,8 @@ fun FileSearchBar(
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
-    val hasResults = resultCount > 0
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
     Column(
         modifier = modifier.fillMaxWidth()
@@ -59,42 +67,29 @@ fun FileSearchBar(
             onValueChange = onQueryChange,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp)
+                .focusRequester(focusRequester),
             placeholder = {
                 Text(
-                    text = "Search files and folders...",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    text = stringResource(R.string.search_files),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Default.Search,
-                    contentDescription = "Search",
+                    contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
             },
             trailingIcon = {
-                when {
-                    isSearching -> {
-                        Box(
-                            modifier = Modifier.size(48.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                    query.isNotEmpty() -> {
-                        IconButton(onClick = { onQueryChange("") }) {
-                            Icon(
-                                imageVector = Icons.Default.Clear,
-                                contentDescription = "Clear search",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(
+                            imageVector = Icons.Default.Clear,
+                            contentDescription = stringResource(R.string.clear_search),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             },
@@ -136,7 +131,7 @@ fun FileSearchBar(
                         onClick = { onSearchSubfoldersChange(!searchSubfolders) },
                         label = {
                             Text(
-                                text = "Search subfolders",
+                                text = stringResource(R.string.file_search_subfolders),
                                 style = MaterialTheme.typography.bodySmall
                             )
                         },
@@ -158,7 +153,7 @@ fun FileSearchBar(
                     )
 
                     AnimatedVisibility(
-                        visible = hasResults,
+                        visible = resultCount > 0 && !isSearching,
                         enter = fadeIn(),
                         exit = fadeOut()
                     ) {
@@ -168,7 +163,7 @@ fun FileSearchBar(
                             modifier = Modifier.padding(end = 4.dp)
                         ) {
                             Text(
-                                text = "$resultCount result${if (resultCount != 1) "s" else ""}",
+                                text = pluralStringResource(R.plurals.file_search_results, resultCount, resultCount),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)

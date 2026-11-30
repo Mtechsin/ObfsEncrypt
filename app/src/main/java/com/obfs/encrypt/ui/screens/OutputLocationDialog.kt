@@ -1,7 +1,11 @@
 package com.obfs.encrypt.ui.screens
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -9,18 +13,16 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -43,228 +45,218 @@ import androidx.compose.runtime.Composable
 import com.obfs.encrypt.ui.theme.isAMOLEDTheme
 import com.obfs.encrypt.ui.theme.amoledOutlinedButtonContainerColor
 import com.obfs.encrypt.ui.theme.amoledOutlinedButtonContentColor
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.obfs.encrypt.ui.components.AnimatedAppDialog
 import androidx.compose.ui.window.DialogProperties
 import com.obfs.encrypt.R
 
 @Composable
 fun OutputLocationDialog(
     currentOutputUri: Uri?,
-    selectedUri: Uri?,
-    onSelectCustomFolder: () -> Unit,
-    onClearCustomFolder: () -> Unit,
     onDismiss: () -> Unit,
     onConfirm: (Uri?) -> Unit
 ) {
     val context = LocalContext.current
-    val externalUri = selectedUri ?: currentOutputUri
-    // Internal state for tracking selection within the dialog
-    var isCustomSelected by remember { mutableStateOf(externalUri != null) }
-    var customFolderUri by remember { mutableStateOf<Uri?>(externalUri) }
-    
-    // Sync with external state when it changes
-    LaunchedEffect(externalUri) {
-        isCustomSelected = externalUri != null
-        customFolderUri = externalUri
+    var hasLocalSelection by rememberSaveable { mutableStateOf(false) }
+    var selectedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var folderAccessError by remember { mutableStateOf(false) }
+    val customFolderUri = if (hasLocalSelection) selectedUri else currentOutputUri
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+                selectedUri = uri
+                hasLocalSelection = true
+                folderAccessError = false
+            } catch (_: SecurityException) {
+                folderAccessError = true
+            }
+        }
     }
 
-    LaunchedEffect(Unit) {
-        Toast.makeText(context, context.getString(R.string.select_files_subtitle), Toast.LENGTH_LONG).show()
-    }
-
-    Dialog(
+    AnimatedAppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Box(
+    ) { close ->
+        Surface(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.6f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                ),
-            contentAlignment = Alignment.Center
+                .widthIn(max = 480.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 16.dp,
+            shadowElevation = 16.dp
         ) {
-            Surface(
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.92f)
-                    .padding(vertical = 24.dp),
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 16.dp,
-                shadowElevation = 16.dp
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
             ) {
-                Column(
+                // Header
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .padding(24.dp)
                 ) {
-                    // Header
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .padding(24.dp)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = null,
+                            modifier = Modifier.size(40.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = stringResource(R.string.output_location),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                        text = stringResource(R.string.output_location_prompt),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                        )
+                    }
+                }
+
+                // Content
+                Column(
+                    modifier = Modifier
+                        .padding(20.dp)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // Option 1: Use source directory
+                    LocationOptionCard(
+                        title = stringResource(R.string.output_location_source),
+                        subtitle = stringResource(R.string.output_location_source_description),
+                        icon = Icons.Outlined.Folder,
+                        isSelected = customFolderUri == null,
+                        onClick = {
+                            selectedUri = null
+                            hasLocalSelection = true
+                            folderAccessError = false
+                        },
+                        showCheckmark = customFolderUri == null
+                    )
+
+                    // Option 2: Custom folder
+                    LocationOptionCard(
+                        title = stringResource(R.string.custom_output_directory),
+                        subtitle = customFolderUri?.lastPathSegment
+                            ?: stringResource(R.string.output_location_choose_folder),
+                        icon = Icons.Default.FolderOpen,
+                        isSelected = customFolderUri != null,
+                        onClick = { folderPicker.launch(customFolderUri) },
+                        showCheckmark = customFolderUri != null
+                    )
+
+                    if (folderAccessError) {
+                        Text(
+                            text = stringResource(R.string.output_location_access_error),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    // Info card
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        ),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.LocationOn,
+                                imageVector = Icons.Default.Info,
                                 contentDescription = null,
-                                modifier = Modifier.size(40.dp),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
                             Text(
-                                text = stringResource(R.string.output_location),
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Where should files be saved?", // Add to strings.xml if needed
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                text = stringResource(R.string.output_location_saved_preference),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    // Content
-                    Column(
-                        modifier = Modifier
-                            .padding(20.dp)
-                            .fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Action buttons
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Option 1: Use source directory
-                        LocationOptionCard(
-                            title = "Same as Source", // Add to strings.xml
-                            subtitle = "Save in the same directory as the original file", // Add to strings.xml
-                            icon = Icons.Outlined.Folder,
-                            isSelected = !isCustomSelected,
-                            onClick = { 
-                                isCustomSelected = false
-                                customFolderUri = null
-                            },
-                            showCheckmark = !isCustomSelected
-                        )
-
-                        // Option 2: Custom folder
-                        LocationOptionCard(
-                            title = stringResource(R.string.custom_output_directory),
-                            subtitle = customFolderUri?.let { 
-                                "Selected: ${it.lastPathSegment ?: context.getString(R.string.selected_folder)}" 
-                            } ?: "Tap to select a specific folder", // Add to strings.xml
-                            icon = Icons.Default.FolderOpen,
-                            isSelected = isCustomSelected,
-                            onClick = {
-                                isCustomSelected = true
-                                onSelectCustomFolder()
-                            },
-                            showCheckmark = isCustomSelected && customFolderUri != null
-                        )
-
-                        // Info card
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            ),
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        if (isAMOLEDTheme()) {
+                            OutlinedButton(
+                                onClick = { close(onDismiss) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = amoledOutlinedButtonContainerColor(),
+                                    contentColor = amoledOutlinedButtonContentColor()
+                                ),
+                                border = BorderStroke(
+                                    1.5.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                                )
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Info,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
+                                Text(stringResource(R.string.cancel), fontWeight = FontWeight.Medium)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { close(onDismiss) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.5.dp,
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
                                 )
-                                Text(
-                                    text = "This setting will be saved and used for all future operations.", // Add to strings.xml
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            ) {
+                                Text(stringResource(R.string.cancel), fontWeight = FontWeight.Medium)
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // Action buttons
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        Button(
+                            onClick = { close { onConfirm(customFolderUri) } },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary
+                            )
                         ) {
-                            if (isAMOLEDTheme()) {
-                                OutlinedButton(
-                                    onClick = onDismiss,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = amoledOutlinedButtonContainerColor(),
-                                        contentColor = amoledOutlinedButtonContentColor()
-                                    ),
-                                    border = BorderStroke(
-                                        1.5.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                                    )
-                                ) {
-                                    Text(stringResource(R.string.cancel), fontWeight = FontWeight.Medium)
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = onDismiss,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(
-                                        1.5.dp,
-                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                                    )
-                                ) {
-                                    Text(stringResource(R.string.cancel), fontWeight = FontWeight.Medium)
-                                }
-                            }
-
-                            Button(
-                                onClick = {
-                                    onConfirm(customFolderUri)
-                                },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary
-                                )
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.size(8.dp))
-                                Text("Continue", fontWeight = FontWeight.Bold) // Add to strings.xml
-                            }
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Text(stringResource(R.string.continue_btn), fontWeight = FontWeight.Bold)
                         }
                     }
                 }

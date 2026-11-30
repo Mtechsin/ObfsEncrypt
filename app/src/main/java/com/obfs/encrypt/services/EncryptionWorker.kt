@@ -3,7 +3,9 @@ package com.obfs.encrypt.services
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.pm.ServiceInfo
 import android.net.Uri
+import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
@@ -22,6 +24,7 @@ import com.obfs.encrypt.security.SecureKeyStore
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,7 +62,6 @@ class EncryptionWorker @AssistedInject constructor(
     companion object {
         private const val TAG = "EncryptionWorker"
         const val NOTIFICATION_CHANNEL_ID = "encryption_progress_channel"
-        const val NOTIFICATION_ID = 1001
         
         const val KEY_OPERATION = "operation"
         const val KEY_FILE_URIS = "file_uris"
@@ -69,6 +71,8 @@ class EncryptionWorker @AssistedInject constructor(
         const val KEY_METHOD = "method"
         const val KEY_DELETE_ORIGINAL = "delete_original"
         const val KEY_ENABLE_INTEGRITY = "enable_integrity"
+        const val KEY_OUTPUT_DIRECTORY = "output_directory"
+        const val KEY_KEYFILE_URI = "keyfile_uri"
         const val KEY_PROGRESS = "progress"
         const val KEY_CURRENT_FILE = "current_file"
         const val KEY_CURRENT_FILE_INDEX = "current_file_index"
@@ -91,12 +95,16 @@ class EncryptionWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         var password: CharArray? = null
+        var keyfileBytes: ByteArray? = null
         var tempPasswordFile: File? = null
         var urisFile: File? = null
 
         try {
             // Get input data
-            val operation = inputData.getString(KEY_OPERATION) ?: return@withContext Result.failure()
+            val operation = inputData.getString(KEY_OPERATION)
+            if (operation != OPERATION_ENCRYPT && operation != OPERATION_DECRYPT) {
+                return@withContext Result.failure()
+            }
             // Prefer the spilled URI file (HIGH-06); fall back to inline JSON.
             val urisFilePath = inputData.getString(KEY_FILE_URIS_FILE)
             val fileUrisJson: String = if (!urisFilePath.isNullOrEmpty()) {
@@ -125,8 +133,6 @@ class EncryptionWorker @AssistedInject constructor(
                         val decryptedPassword = secureKeyStore.decrypt(encryptedData)
                         password = decryptedPassword?.toCharArray()
                         
-                        // Delete the file immediately after reading
-                        tempPasswordFile.delete()
                     } catch (e: Exception) {
                         com.obfs.encrypt.diagnostics.AppLogger.e(TAG, "Failed to restore worker password", e)
                         return@withContext Result.failure()
@@ -151,6 +157,10 @@ class EncryptionWorker @AssistedInject constructor(
             }
             val deleteOriginal = inputData.getBoolean(KEY_DELETE_ORIGINAL, false)
             val enableIntegrity = inputData.getBoolean(KEY_ENABLE_INTEGRITY, false)
+            val outputDirectory = inputData.getString(KEY_OUTPUT_DIRECTORY)?.let(Uri::parse)
+            keyfileBytes = inputData.getString(KEY_KEYFILE_URI)?.let {
+                encryptionHelper.readKeyfile(applicationContext.contentResolver, Uri.parse(it))
+            }
 
             // Parse URIs from JSON
             val uris = parseUrisFromJson(fileUrisJson)
@@ -175,7 +185,8 @@ class EncryptionWorker @AssistedInject constructor(
                 try {
                     when (operation) {
                         OPERATION_ENCRYPT -> {
-                            processEncryption(uri, password!!, method, deleteOriginal, enableIntegrity, index + 1, uris.size)
+                            processEncryption(uri, password, method, deleteOriginal, enableIntegrity,
+                                index + 1, uris.size, outputDirectory, keyfileBytes)
                             
                             // Add to history on success
                             historyRepository.addHistoryItem(
@@ -190,7 +201,8 @@ class EncryptionWorker @AssistedInject constructor(
                             )
                         }
                         OPERATION_DECRYPT -> {
-                            processDecryption(uri, password!!, deleteOriginal, enableIntegrity, index + 1, uris.size)
+                            processDecryption(uri, password, deleteOriginal, enableIntegrity,
+                                index + 1, uris.size, outputDirectory, keyfileBytes)
                             
                             // Add to history on success
                             historyRepository.addHistoryItem(
@@ -207,15 +219,11 @@ class EncryptionWorker @AssistedInject constructor(
                     // Update progress (overall file-based progress)
                     val progress = (index + 1).toFloat() / uris.size
                     _progress.value = progress
-                    setProgress(androidx.work.workDataOf(
-                        KEY_PROGRESS to progress,
-                        KEY_CURRENT_FILE to fileName,
-                        KEY_CURRENT_FILE_INDEX to index + 1,
-                        KEY_TOTAL_FILES to uris.size,
-                        KEY_OPERATION to operation
-                    ))
+                    reportProgress(operation, progress, fileName, index + 1, uris.size)
                     setForeground(createForegroundInfo(operation, progress, fileName))
 
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
                     com.obfs.encrypt.diagnostics.AppLogger.e(
                         TAG,
@@ -236,8 +244,6 @@ class EncryptionWorker @AssistedInject constructor(
                         )
                     )
 
-                    // Continue with next file instead of failing all
-                    // Or fail completely based on preference
                     throw e
                 }
             }
@@ -245,17 +251,23 @@ class EncryptionWorker @AssistedInject constructor(
             cleanupPassword(password)
 
             // Show completion notification
-            showCompletionNotification(operation, uris.size)
+            try {
+                showCompletionNotification(operation, uris.size)
+            } catch (_: SecurityException) {
+                // The completed file operation is independent of notification access.
+            }
 
             Result.success()
 
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             com.obfs.encrypt.diagnostics.AppLogger.e(TAG, "Worker failed", e)
-            cleanupPassword(password)
             Result.failure()
         } finally {
             // Final cleanup of the password and file
             cleanupPassword(password)
+            keyfileBytes?.fill(0)
             tempPasswordFile?.let {
                 if (it.exists()) it.delete()
             }
@@ -290,7 +302,11 @@ class EncryptionWorker @AssistedInject constructor(
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelIntent)
             .build()
 
-        return ForegroundInfo(NOTIFICATION_ID, notification)
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(id.hashCode(), notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(id.hashCode(), notification)
+        }
     }
 
     /**
@@ -312,13 +328,15 @@ class EncryptionWorker @AssistedInject constructor(
             .setAutoCancel(true)
             .build()
 
-        notificationManager.notify(NOTIFICATION_ID + 1, notification)
+        notificationManager.notify("batch-complete", id.hashCode(), notification)
     }
 
     /**
      * Create notification channel for Oreo+.
      */
     private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+
         val channel = NotificationChannel(
             NOTIFICATION_CHANNEL_ID,
             "Encryption Progress",
@@ -343,13 +361,15 @@ class EncryptionWorker @AssistedInject constructor(
         deleteOriginal: Boolean,
         enableIntegrity: Boolean,
         index: Int,
-        totalFiles: Int
+        totalFiles: Int,
+        outputDirectory: Uri?,
+        keyfileBytes: ByteArray?
     ) {
         val sourceFile = androidx.documentfile.provider.DocumentFile.fromSingleUri(applicationContext, uri)
             ?: throw IllegalArgumentException("Could not read source file")
         val fileName = sourceFile.name ?: "Unknown"
 
-        val outputUri = fileEncryptionManager.createOutputFile(uri, encrypt = true)
+        val outputUri = fileEncryptionManager.createOutputFile(uri, encrypt = true, outputDirectory)
 
         fileEncryptionManager.encryptUri(
             sourceUri = uri,
@@ -357,11 +377,9 @@ class EncryptionWorker @AssistedInject constructor(
             password = password,
             method = method,
             enableIntegrityCheck = enableIntegrity,
+            keyfileBytes = keyfileBytes,
             progressCallback = { current, total, _ ->
-                val fileProgress = current.toFloat() / total.toFloat()
-                val overallProgress = (index + fileProgress) / totalFiles
-                _progress.value = overallProgress
-                setForeground(createForegroundInfo(OPERATION_ENCRYPT, overallProgress, "($index/$totalFiles) $fileName"))
+                updateFileProgress(OPERATION_ENCRYPT, current, total, index, totalFiles, fileName)
             }
         )
 
@@ -379,24 +397,24 @@ class EncryptionWorker @AssistedInject constructor(
         deleteOriginal: Boolean,
         verifyIntegrity: Boolean,
         index: Int,
-        totalFiles: Int
+        totalFiles: Int,
+        outputDirectory: Uri?,
+        keyfileBytes: ByteArray?
     ) {
         val sourceFile = androidx.documentfile.provider.DocumentFile.fromSingleUri(applicationContext, uri)
             ?: throw IllegalArgumentException("Cannot read source file")
         val fileName = sourceFile.name ?: "Unknown"
 
-        val outputUri = fileEncryptionManager.createOutputFile(uri, encrypt = false)
+        val outputUri = fileEncryptionManager.createOutputFile(uri, encrypt = false, outputDirectory)
 
         val result = fileEncryptionManager.decryptUri(
             sourceUri = uri,
             outputUri = outputUri,
             password = password,
             verifyIntegrity = verifyIntegrity,
+            keyfileBytes = keyfileBytes,
             progressCallback = { current, total, _ ->
-                val fileProgress = current.toFloat() / total.toFloat()
-                val overallProgress = (index + fileProgress) / totalFiles
-                _progress.value = overallProgress
-                setForeground(createForegroundInfo(OPERATION_DECRYPT, overallProgress, "($index/$totalFiles) $fileName"))
+                updateFileProgress(OPERATION_DECRYPT, current, total, index, totalFiles, fileName)
             }
         )
 
@@ -412,6 +430,32 @@ class EncryptionWorker @AssistedInject constructor(
         if (deleteOriginal) {
             com.obfs.encrypt.data.SecureDelete.secureDelete(applicationContext, sourceFile)
         }
+    }
+
+    private suspend fun updateFileProgress(
+        operation: String,
+        current: Long,
+        total: Long,
+        index: Int,
+        totalFiles: Int,
+        fileName: String
+    ) {
+        val fileProgress = if (total > 0) (current.toFloat() / total).coerceIn(0f, 1f) else 0f
+        val overallProgress = (index - 1 + fileProgress) / totalFiles
+        if (overallProgress - _progress.value < 0.01f) return
+        _progress.value = overallProgress
+        reportProgress(operation, overallProgress, fileName, index, totalFiles)
+        setForeground(createForegroundInfo(operation, overallProgress, "($index/$totalFiles) $fileName"))
+    }
+
+    private suspend fun reportProgress(operation: String, progress: Float, fileName: String, index: Int, total: Int) {
+        setProgress(androidx.work.workDataOf(
+            KEY_PROGRESS to progress,
+            KEY_CURRENT_FILE to fileName,
+            KEY_CURRENT_FILE_INDEX to index,
+            KEY_TOTAL_FILES to total,
+            KEY_OPERATION to operation
+        ))
     }
 
     /**
@@ -431,7 +475,8 @@ class EncryptionWorker @AssistedInject constructor(
      * Get file name from URI.
      */
     private fun getFileNameFromUri(uri: Uri): String {
-        return uri.lastPathSegment ?: "Unknown"
+        return androidx.documentfile.provider.DocumentFile.fromSingleUri(applicationContext, uri)?.name
+            ?: uri.lastPathSegment ?: "Unknown"
     }
 
     /**
@@ -439,8 +484,7 @@ class EncryptionWorker @AssistedInject constructor(
      */
     private fun getFileSizeFromUri(uri: Uri): Long {
         return try {
-            val file = File(uri.path ?: return 0L)
-            file.length()
+            androidx.documentfile.provider.DocumentFile.fromSingleUri(applicationContext, uri)?.length() ?: 0L
         } catch (e: Exception) {
             0L
         }

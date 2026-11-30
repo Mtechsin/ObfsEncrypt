@@ -1,5 +1,7 @@
 package com.obfs.encrypt.viewmodel
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.app.Application
 import android.content.Intent
 import android.os.Environment
@@ -8,6 +10,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.obfs.encrypt.data.AppDirectoryManager
+import com.obfs.encrypt.data.FileOperations
 import com.obfs.encrypt.data.QuickAccessRepository
 import com.obfs.encrypt.data.RecentFoldersRepository
 import com.obfs.encrypt.data.SettingsRepository
@@ -19,15 +22,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -121,6 +125,8 @@ class FileManagerViewModel @Inject constructor(
 
     private val _batchOperationResult = MutableStateFlow<BatchOperationResult?>(null)
     val batchOperationResult: StateFlow<BatchOperationResult?> = _batchOperationResult.asStateFlow()
+    private val _isBatchRunning = MutableStateFlow(false)
+    val isBatchRunning: StateFlow<Boolean> = _isBatchRunning.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -137,10 +143,8 @@ class FileManagerViewModel @Inject constructor(
     private val _searchSubfolders = MutableStateFlow(false)
     val searchSubfolders: StateFlow<Boolean> = _searchSubfolders.asStateFlow()
 
-    private val searchCache = mutableMapOf<String, List<FileItem>>()
-    private val maxSearchCacheSize = 20
-
-    private var searchJob: Job? = null
+    private val searchRevision = MutableStateFlow(0)
+    private var batchJob: Job? = null
 
     // Performance: Cache for directory listings to avoid redundant disk reads
     private val directoryCache = mutableMapOf<String, List<FileItem>>()
@@ -151,14 +155,21 @@ class FileManagerViewModel @Inject constructor(
 
     // Performance: Debounce rapid navigation
     private var loadJob: Job? = null
+    private var loadRevision = 0
 
     init {
         // Load sort preferences from settings
         viewModelScope.launch {
-            _sortOrder.value = SortOption.valueOf(settingsRepository.fileSortOrder.first())
-        }
-        viewModelScope.launch {
-            _sortAscending.value = settingsRepository.fileSortAscending.first()
+            val order = runCatching {
+                SortOption.valueOf(settingsRepository.fileSortOrder.first())
+            }.getOrDefault(SortOption.NAME)
+            val ascending = settingsRepository.fileSortAscending.first()
+            if (order != _sortOrder.value || ascending != _sortAscending.value) {
+                _sortOrder.value = order
+                _sortAscending.value = ascending
+                directoryCache.clear()
+                refreshCurrentDirectory()
+            }
         }
         // Load favorite paths
         viewModelScope.launch {
@@ -179,14 +190,25 @@ class FileManagerViewModel @Inject constructor(
     @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
     private fun setupSearchFlow() {
         viewModelScope.launch {
-            combine(_searchQuery, _searchSubfolders) { query, subfolders -> query to subfolders }
-                .debounce(300)
-                .distinctUntilChanged()
-                .flatMapLatest { (query, subfolders) ->
-                    if (query.isBlank()) {
-                        flowOf(emptyList())
-                    } else {
-                        flowOf(performSearch(query, subfolders))
+            combine(_searchQuery, _searchSubfolders, _currentDirectory, searchRevision) {
+                query, subfolders, directory, _ -> Triple(query, subfolders, directory)
+            }.flatMapLatest { (query, subfolders, directory) ->
+                    flow {
+                        if (query.isBlank()) {
+                            emit(null)
+                        } else {
+                            _isSearching.value = true
+                            delay(300)
+                            val results = try {
+                                performSearch(directory, query, subfolders)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                _error.value = error.localizedMessage ?: "Could not search folder"
+                                emptyList()
+                            }
+                            emit(results)
+                        }
                     }
                 }
                 .collect { results ->
@@ -196,16 +218,16 @@ class FileManagerViewModel @Inject constructor(
         }
     }
 
-    private suspend fun performSearch(query: String, searchSubfolders: Boolean): List<FileItem> {
-        val cacheKey = "${_currentDirectory.value.absolutePath}|$query|$searchSubfolders"
-        searchCache[cacheKey]?.let { return it }
-
+    private suspend fun performSearch(directory: File, query: String, searchSubfolders: Boolean): List<FileItem> {
         return withContext(Dispatchers.IO) {
             val results = mutableListOf<FileItem>()
             if (searchSubfolders) {
-                searchRecursive(_currentDirectory.value, query, results)
+                searchRecursive(directory, query, results, mutableSetOf())
             } else {
-                _currentDirectory.value.listFiles()?.forEach { file ->
+                val children = directory.listFiles()
+                    ?: throw java.io.IOException("Cannot read folder: ${directory.name}")
+                children.forEach { file ->
+                    currentCoroutineContext().ensureActive()
                     if (file.name.contains(query, ignoreCase = true)) {
                         val isDir = file.isDirectory
                         results.add(
@@ -220,23 +242,15 @@ class FileManagerViewModel @Inject constructor(
                     }
                 }
             }
-            val sorted = results.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
-            if (searchCache.size >= maxSearchCacheSize) {
-                searchCache.remove(searchCache.keys.first())
-            }
-            searchCache[cacheKey] = sorted
-            sorted
+            results.sortedWith(getComparator(_sortOrder.value, _sortAscending.value))
         }
     }
 
     fun updateSearchQuery(query: String) {
+        if (query == _searchQuery.value) return
         _searchQuery.value = query
-        if (query.isBlank()) {
-            _searchResults.value = null
-            _isSearching.value = false
-        } else {
-            _isSearching.value = true
-        }
+        _searchResults.value = null
+        _isSearching.value = query.isNotBlank()
     }
 
     fun toggleSearchSubfolders() {
@@ -247,12 +261,10 @@ class FileManagerViewModel @Inject constructor(
     }
 
     fun clearSearch() {
-        searchJob?.cancel()
         _searchQuery.value = ""
         _searchResults.value = null
         _isSearching.value = false
         _searchSubfolders.value = false
-        searchCache.clear()
     }
 
     fun saveScrollPosition(path: String, index: Int, offset: Int) {
@@ -292,7 +304,7 @@ class FileManagerViewModel @Inject constructor(
         val current = _currentDirectory.value
         return rootDirectories.any { root -> 
             current.absolutePath != root.absolutePath && 
-            current.absolutePath.startsWith(root.absolutePath)
+            current.absolutePath.startsWith(root.absolutePath + File.separator)
         }
     }
 
@@ -311,6 +323,7 @@ class FileManagerViewModel @Inject constructor(
     fun isAtRoot(): Boolean = !canNavigateUp()
 
     fun toggleSelection(file: File) {
+        if (!file.exists()) return
         val currentSelected = _selectedItems.value.toMutableSet()
         if (currentSelected.contains(file)) {
             currentSelected.remove(file)
@@ -325,12 +338,14 @@ class FileManagerViewModel @Inject constructor(
     }
 
     fun selectAll() {
-        val allFiles = _filesAndFolders.value.filter { !it.isDirectory }.map { it.file }.toSet()
-        _selectedItems.value = allFiles
+        selectFiles(_filesAndFolders.value)
     }
 
-    fun selectFiles(files: Collection<File>) {
-        _selectedItems.value = files.filter { it.isFile }.toSet()
+    fun selectFiles(items: Collection<FileItem>) {
+        _selectedItems.value = items.asSequence()
+            .filterNot { it.isDirectory }
+            .map { it.file }
+            .toSet()
     }
 
     fun invertSelection() {
@@ -345,6 +360,7 @@ class FileManagerViewModel @Inject constructor(
 
     fun setSortOrder(sortOrder: SortOption) {
         _sortOrder.value = sortOrder
+        directoryCache.clear()
         viewModelScope.launch {
             settingsRepository.setFileSortOrder(sortOrder.name)
         }
@@ -354,6 +370,7 @@ class FileManagerViewModel @Inject constructor(
 
     fun toggleSortAscending() {
         _sortAscending.value = !_sortAscending.value
+        directoryCache.clear()
         viewModelScope.launch {
             settingsRepository.setFileSortAscending(_sortAscending.value)
         }
@@ -381,123 +398,53 @@ class FileManagerViewModel @Inject constructor(
     // Batch Operations
     // ──────────────────────────────────────────────────────────────────────
 
-    /**
-     * Delete selected files permanently.
-     */
-    fun batchDelete(files: List<File>) {
-        if (files.isEmpty()) return
-        
-        viewModelScope.launch {
-            _isLoading.value = true
-            var successCount = 0
-            var failCount = 0
-            
-            withContext(Dispatchers.IO) {
-                files.forEach { file ->
-                    try {
-                        if (file.deleteRecursively()) {
-                            successCount++
-                        } else {
-                            failCount++
+    fun batchDelete(files: List<File>) = runBatch(files, "Delete") { file ->
+        if (!file.deleteRecursively()) throw java.io.IOException("Could not delete file")
+    }
+
+    fun batchCopy(files: List<File>, destinationDir: File) = runBatch(files, "Copy") { file ->
+        FileOperations.transfer(file, destinationDir, move = false)
+    }
+
+    fun batchMove(files: List<File>, destinationDir: File) = runBatch(files, "Move") { file ->
+        FileOperations.transfer(file, destinationDir, move = true)
+    }
+
+    private fun runBatch(files: List<File>, operation: String, action: (File) -> Unit) {
+        if (files.isEmpty() || batchJob?.isActive == true) return
+        _isBatchRunning.value = true
+        batchJob = viewModelScope.launch {
+            val uniqueFiles = files.distinct()
+            val succeeded = mutableSetOf<File>()
+            var failureReason: String? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    uniqueFiles.forEach { file ->
+                        currentCoroutineContext().ensureActive()
+                        try {
+                            action(file)
+                            succeeded.add(file)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            if (failureReason == null) failureReason = error.localizedMessage
+                            // Failed sources stay selected so the user can retry.
                         }
-                    } catch (e: Exception) {
-                        failCount++
                     }
                 }
+                _selectedItems.value = _selectedItems.value - succeeded
+                _batchOperationResult.value = BatchOperationResult(
+                    succeeded.size, uniqueFiles.size - succeeded.size, operation, failureReason
+                )
+            } finally {
+                _isBatchRunning.value = false
+                directoryCache.clear()
+                refreshCurrentDirectory()
             }
-            
-            _batchOperationResult.value = BatchOperationResult(
-                successCount = successCount,
-                failCount = failCount,
-                operation = "Delete"
-            )
-            _isLoading.value = false
-            clearSelection()
-            refreshCurrentDirectory()
         }
     }
 
-    /**
-     * Copy selected files to destination directory.
-     */
-    fun batchCopy(files: List<File>, destinationDir: File) {
-        if (files.isEmpty() || !destinationDir.exists()) return
-        
-        viewModelScope.launch {
-            _isLoading.value = true
-            var successCount = 0
-            var failCount = 0
-            
-            withContext(Dispatchers.IO) {
-                files.forEach { file ->
-                    try {
-                        val targetFile = File(destinationDir, file.name)
-                        if (file.isDirectory) {
-                            file.copyRecursively(targetFile, overwrite = true)
-                        } else {
-                            file.copyTo(targetFile, overwrite = true)
-                        }
-                        successCount++
-                    } catch (e: Exception) {
-                        failCount++
-                    }
-                }
-            }
-            
-            _batchOperationResult.value = BatchOperationResult(
-                successCount = successCount,
-                failCount = failCount,
-                operation = "Copy"
-            )
-            _isLoading.value = false
-            clearSelection()
-        }
-    }
-
-    /**
-     * Move selected files to destination directory.
-     */
-    fun batchMove(files: List<File>, destinationDir: File) {
-        if (files.isEmpty() || !destinationDir.exists()) return
-        
-        viewModelScope.launch {
-            _isLoading.value = true
-            var successCount = 0
-            var failCount = 0
-            
-            withContext(Dispatchers.IO) {
-                files.forEach { file ->
-                    try {
-                        val targetFile = File(destinationDir, file.name)
-                        if (file.isDirectory) {
-                            file.copyRecursively(targetFile, overwrite = true)
-                            file.deleteRecursively()
-                        } else {
-                            file.copyTo(targetFile, overwrite = true)
-                            file.delete()
-                        }
-                        successCount++
-                    } catch (e: Exception) {
-                        failCount++
-                    }
-                }
-            }
-            
-            _batchOperationResult.value = BatchOperationResult(
-                successCount = successCount,
-                failCount = failCount,
-                operation = "Move"
-            )
-            _isLoading.value = false
-            clearSelection()
-            refreshCurrentDirectory()
-        }
-    }
-
-    /**
-     * Share selected files via system share intent.
-     * Returns a list of URIs to share.
-     */
+    /** Share selected files through a temporary URI grant. */
     fun batchShare(files: List<File>, context: android.content.Context): Intent? {
         if (files.isEmpty()) return null
         
@@ -513,11 +460,17 @@ class FileManagerViewModel @Inject constructor(
             }
         }
         
-        if (uris.isEmpty()) return null
+        if (uris.size != files.size) {
+            _error.value = "Could not share all selected files"
+            return null
+        }
         
         val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
             type = "*/*"
             putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            clipData = android.content.ClipData.newRawUri("Files", uris.first()).apply {
+                uris.drop(1).forEach { addItem(android.content.ClipData.Item(it)) }
+            }
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         
@@ -531,12 +484,15 @@ class FileManagerViewModel @Inject constructor(
     /**
      * Search files recursively in the current directory and subdirectories.
      */
-    private fun searchRecursive(directory: File, query: String, results: MutableList<FileItem>) {
+    private suspend fun searchRecursive(directory: File, query: String, results: MutableList<FileItem>, visited: MutableSet<String>) {
         try {
+            currentCoroutineContext().ensureActive()
+            if (!visited.add(directory.canonicalPath)) return
             val files = directory.listFiles() ?: return
             files.forEach { file ->
+                currentCoroutineContext().ensureActive()
+                val isDir = file.isDirectory
                 if (file.name.contains(query, ignoreCase = true)) {
-                    val isDir = file.isDirectory
                     results.add(
                         FileItem(
                             file = file,
@@ -547,10 +503,12 @@ class FileManagerViewModel @Inject constructor(
                         )
                     )
                 }
-                if (file.isDirectory && file.canRead()) {
-                    searchRecursive(file, query, results)
+                if (isDir && file.canRead()) {
+                    searchRecursive(file, query, results, visited)
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             // Skip inaccessible directories
         }
@@ -568,81 +526,55 @@ class FileManagerViewModel @Inject constructor(
      * Load directory with caching and debouncing for performance.
      */
     private fun loadDirectory(directory: File, forceRefresh: Boolean = false) {
+        val changedDirectory = directory.absolutePath != _currentDirectory.value.absolutePath
+        if (!forceRefresh && !changedDirectory && loadJob?.isActive == true) return
+
+        val revision = ++loadRevision
         loadJob?.cancel()
-        
+        if (changedDirectory) {
+            clearSearch()
+            clearSelection()
+        }
+        _error.value = null
+        _filesAndFolders.value = directoryCache[directory.absolutePath].orEmpty()
+        _currentDirectory.value = directory
+        _isLoading.value = true
+        if (forceRefresh) searchRevision.value++
+
+        // Show cached rows immediately, then check their contents on disk.
         loadJob = viewModelScope.launch {
-            delay(100)
-            
-            TraceSection.begin(TraceSections.FILE_LOAD)
-            _isLoading.value = true
-            _error.value = null
-            
             try {
-                val cacheKey = directory.absolutePath
-                
-                // Check cache first for instant navigation back
-                if (!forceRefresh) {
-                    val cachedItems = directoryCache[cacheKey]
-                    if (cachedItems != null) {
-                        // For cached items, we can update both path and files atomically for UI
-                        _currentDirectory.value = directory
-                        _filesAndFolders.value = cachedItems
-                        _isLoading.value = false
-                        TraceSection.end()
-                        return@launch
+                val (items, missingSelections) = withContext(Dispatchers.IO) {
+                    TraceSection.trace(TraceSections.FILE_LOAD) {
+                        val children = directory.listFiles()
+                            ?: throw java.io.IOException("Cannot read folder: ${directory.name}")
+                        val listedItems = children.map { file ->
+                            currentCoroutineContext().ensureActive()
+                            val isDirectory = file.isDirectory
+                            FileItem(file, isDirectory, file.name,
+                                if (isDirectory) 0L else file.length(), file.lastModified())
+                        }.sortedWith(getComparator(_sortOrder.value, _sortAscending.value))
+                        val missing = _selectedItems.value.filterNot { it.exists() }.toSet()
+                        listedItems to missing
                     }
                 }
-                
-                // If not in cache or forced refresh, we update the directory first
-                // to trigger the transition in UI, but keep old files until new ones are ready
-                // OR clear them if we want to show loading.
-                // To avoid "weird artifacts", we'll keep old files but marked as loading.
-                _currentDirectory.value = directory
-                
-                // Load from disk with IO dispatcher
-                val items = withContext(Dispatchers.IO) {
-                    TraceSection.begin(TraceSections.FILE_SORT)
-                    try {
-                        val listFiles = directory.listFiles() ?: emptyArray()
-                        val mappedItems = listFiles.map { file ->
-                            val isDir = file.isDirectory
-                            FileItem(
-                                file = file,
-                                isDirectory = isDir,
-                                name = file.name,
-                                size = if (isDir) 0L else file.length(),
-                                lastModified = file.lastModified()
-                            )
-                        }
-                        // Apply sorting based on current sort order and ascending preference
-                        val sortOrder = _sortOrder.value
-                        val ascending = _sortAscending.value
-                        mappedItems.sortedWith(getComparator(sortOrder, ascending))
-                    } finally {
-                        TraceSection.end()
-                    }
-                }
-                
-                // Update cache with LRU eviction
-                if (directoryCache.size >= maxCacheSize) {
-                    // Remove oldest entry
+                if (directory.absolutePath !in directoryCache && directoryCache.size >= maxCacheSize) {
                     directoryCache.remove(directoryCache.keys.first())
                 }
-                directoryCache[cacheKey] = items
-                
-                // Update files only if we are still on the same directory (handling rapid navigation)
-                if (_currentDirectory.value.absolutePath == directory.absolutePath) {
-                    _filesAndFolders.value = items
+                directoryCache[directory.absolutePath] = items
+                _filesAndFolders.value = items
+                if (missingSelections.isNotEmpty()) {
+                    _selectedItems.value -= missingSelections
                 }
-            } catch (e: Exception) {
-                _error.value = e.localizedMessage ?: "Unknown error"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _error.value = error.localizedMessage ?: "Could not load folder"
             } finally {
-                _isLoading.value = false
-                TraceSection.end()
+                if (revision == loadRevision) _isLoading.value = false
             }
         }
     }
-    
     /**
      * Clear directory cache to free memory.
      * Call this when leaving the file browser or on low memory.
@@ -655,7 +587,7 @@ class FileManagerViewModel @Inject constructor(
      * Trim cache to specified size.
      */
     fun trimCache(maxSize: Int = 20) {
-        val keysToRemove = directoryCache.keys.take(directoryCache.size - maxSize)
+        val keysToRemove = directoryCache.keys.take((directoryCache.size - maxSize.coerceAtLeast(0)).coerceAtLeast(0))
         keysToRemove.forEach { directoryCache.remove(it) }
     }
 
@@ -663,27 +595,28 @@ class FileManagerViewModel @Inject constructor(
      * Get comparator for sorting files based on sort option and order.
      */
     private fun getComparator(sortOrder: SortOption, ascending: Boolean): Comparator<FileItem> {
-        val baseComparator = when (sortOrder) {
-            SortOption.NAME -> compareBy<FileItem> { !it.isDirectory }
-                .then(compareBy { it.name.lowercase() })
-            SortOption.DATE -> compareBy<FileItem> { !it.isDirectory }
-                .then(compareByDescending { it.lastModified })
-            SortOption.SIZE -> compareBy<FileItem> { !it.isDirectory }
-                .then(compareByDescending<FileItem> { if (it.isDirectory) 0L else it.size })
-            SortOption.TYPE -> compareBy<FileItem> { !it.isDirectory }
-                .then(compareBy { it.name.substringAfterLast('.', "").lowercase() })
-                .then(compareBy { it.name.lowercase() })
+        val byName = compareBy<FileItem> { it.name.lowercase(java.util.Locale.ROOT) }
+        val byValue = when (sortOrder) {
+            SortOption.NAME -> byName
+            SortOption.DATE -> compareBy<FileItem> { it.lastModified }.then(byName)
+            SortOption.SIZE -> compareBy<FileItem> { it.size }.then(byName)
+            SortOption.TYPE -> compareBy<FileItem> {
+                it.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+            }.then(byName)
         }
-        return if (ascending) baseComparator else baseComparator.reversed()
+        return compareBy<FileItem> { !it.isDirectory }
+            .then(if (ascending) byValue else byValue.reversed())
     }
 }
 
 data class BatchOperationResult(
     val successCount: Int,
     val failCount: Int,
-    val operation: String
+    val operation: String,
+    val failureReason: String? = null
 ) {
     val isSuccess: Boolean get() = failCount == 0
     val totalCount: Int get() = successCount + failCount
-    val message: String get() = "$operation: $successCount/$totalCount succeeded"
+    val message: String get() = "$operation: $successCount/$totalCount succeeded" +
+        if (failCount > 0 && failureReason != null) ". $failureReason" else ""
 }

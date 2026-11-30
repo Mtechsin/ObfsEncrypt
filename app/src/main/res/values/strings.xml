@@ -201,6 +201,31 @@
     <string name="filter">Filter</string>
     <string name="more">More</string>
     <string name="search_files">Search files...</string>
+    <string name="file_search_subfolders">Search subfolders</string>
+    <string name="file_search_in_progress">Searching…</string>
+    <string name="file_search_empty_hint">Try a different term or search subfolders.</string>
+    <plurals name="file_search_results">
+        <item quantity="one">%d result</item>
+        <item quantity="other">%d results</item>
+    </plurals>
+    <string name="output_location_prompt">Choose where to save the processed files.</string>
+    <string name="output_location_source">Source folder</string>
+    <string name="output_location_source_description">Save beside the original file.</string>
+    <string name="output_location_choose_folder">Choose a folder</string>
+    <string name="output_location_access_error">Can’t save to that folder. Choose another one.</string>
+    <string name="output_location_saved_preference">This becomes the default for future operations.</string>
+    <string name="progress_preparing">Preparing files…</string>
+    <string name="app_locked">App locked</string>
+    <string name="invalid_obfs_selection">Some selected files could not be opened as .obfs files.</string>
+    <string name="progress_queued">Waiting to start</string>
+    <string name="progress_running">Processing files</string>
+    <string name="progress_paused">Paused</string>
+    <string name="progress_pause">Pause</string>
+    <string name="progress_resume">Resume</string>
+    <string name="progress_canceled">Canceled</string>
+    <string name="progress_file_number">File %1$d of %2$d</string>
+    <string name="progress_eta">%s remaining</string>
+    <string name="background_operations">Background operations</string>
     <string name="clear_search">Clear search</string>
     <string name="all">All</string>
     <string name="failed_filter">Failed</string>
@@ -360,4 +385,12 @@
     <string name="bug_report_build_failed">Could not build report: %1$s</string>
     <string name="faq_question_9">How do I report a bug?</string>
     <string name="faq_answer_9">Open Settings → Support → Report a bug. Add a short description, then Share or Copy. The report is built on your device and excludes passwords, keys, file contents, and full paths. Paste it into a GitHub issue or send it however you prefer.</string>
+    <string name="settings_intro">Make it yours. Keep it secure.</string>
+    <string name="settings_personalize">Your look</string>
+    <string name="settings_color_preview">A live preview of your theme</string>
+    <string name="settings_theme_color">Accent color</string>
+    <string name="settings_help_summary">Guides, answers and encryption basics</string>
+    <string name="settings_version">Obfs Encrypt · %1$s</string>
+    <string name="security_question_set_desc">Recovery question is set</string>
+    <string name="settings_save_failed">Could not save this setting. Please try again.</string>
 </resources>

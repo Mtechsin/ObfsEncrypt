@@ -25,6 +25,13 @@ class ProgressState(
         get() = (progress * 100).toInt().coerceIn(0, 100)
 
     companion object {
+        @JvmField
+        val CREATOR: Parcelable.Creator<ProgressState> = object : Parcelable.Creator<ProgressState> {
+            override fun createFromParcel(parcel: Parcel): ProgressState = ProgressState(parcel)
+
+            override fun newArray(size: Int): Array<ProgressState?> = arrayOfNulls(size)
+        }
+
         fun formatSpeed(bytesPerSecond: Long): String {
             if (bytesPerSecond <= 0) return "0 B/s"
             val units = arrayOf("B/s", "KB/s", "MB/s", "GB/s")

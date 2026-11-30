@@ -26,6 +26,7 @@ import com.obfs.encrypt.ui.theme.ThemeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -35,12 +36,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.obfs.encrypt.services.EncryptionWorker
+
+enum class OperationOutcome { SUCCESS, FAILED, CANCELED }
 
 @HiltViewModel
 class MainViewModel @Inject constructor(
@@ -67,12 +72,16 @@ class MainViewModel @Inject constructor(
     // WorkManager observation
     private val _batchWorkInfo = MutableStateFlow<List<WorkInfo>>(emptyList())
     val batchWorkInfo: StateFlow<List<WorkInfo>> = _batchWorkInfo.asStateFlow()
+    private val _progressBatchId = MutableStateFlow<String?>(null)
+    val progressBatchId: StateFlow<String?> = _progressBatchId.asStateFlow()
 
     private val _isPaused = MutableStateFlow(false)
     val isPaused: StateFlow<Boolean> = _isPaused.asStateFlow()
 
     private val _statusMessage = MutableStateFlow("")
     val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
+    private val _operationOutcome = MutableStateFlow<OperationOutcome?>(null)
+    val operationOutcome: StateFlow<OperationOutcome?> = _operationOutcome.asStateFlow()
 
     private val _isOperationActive = MutableStateFlow(false)
     val isOperationActive: StateFlow<Boolean> = _isOperationActive.asStateFlow()
@@ -292,9 +301,10 @@ class MainViewModel @Inject constructor(
     }
 
     fun cancelOperation() {
+        _progressBatchId.value?.let(batchEncryptionManager::cancel)
         currentJob?.cancel()
-        _isOperationActive.value = false
         _statusMessage.value = "Operation Cancelled"
+        _operationOutcome.value = OperationOutcome.CANCELED
         _progress.value = 0f
         _progressState.value = ProgressState()
         _isPaused.value = false
@@ -315,7 +325,10 @@ class MainViewModel @Inject constructor(
         currentFileIndex: Int = 0,
         isIndeterminate: Boolean = false
     ) {
-        val progress = if (total > 0) (current.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+        val fileProgress = if (total > 0) (current.toFloat() / total).coerceIn(0f, 1f) else 0f
+        val progress = if (totalFiles > 0 && currentFileIndex > 0) {
+            (currentFileIndex - 1 + fileProgress) / totalFiles
+        } else fileProgress
         _progress.value = progress
 
         val currentTime = System.currentTimeMillis()
@@ -424,6 +437,70 @@ class MainViewModel @Inject constructor(
 
     // ─── Public entry points ───────────────────────────────────────────────────
 
+    private fun resetProgressScreen() {
+        _progressBatchId.value = null
+        _statusMessage.value = ""
+        _operationOutcome.value = null
+        _progress.value = 0f
+        _progressState.value = ProgressState()
+    }
+
+    private fun completeOperation(message: String) {
+        _statusMessage.value = message
+        _progress.value = 1f
+        _progressState.value = _progressState.value.copy(progress = 1f, isIndeterminate = false)
+        _operationOutcome.value = OperationOutcome.SUCCESS
+    }
+
+    private fun launchFileOperation(
+        password: CharArray,
+        foregroundService: Boolean = true,
+        operation: suspend () -> Unit
+    ) {
+        if (_isOperationActive.value) {
+            password.fill('0')
+            return
+        }
+        resetProgressScreen()
+        _isPaused.value = false
+        _lastDecryptionResult.value = null
+        _isOperationActive.value = true
+        currentJob = viewModelScope.launch {
+            try {
+                if (foregroundService) CryptoService.startService(application)
+                withContext(Dispatchers.IO) { operation() }
+            } catch (cancelled: CancellationException) {
+                _operationOutcome.value = OperationOutcome.CANCELED
+                throw cancelled
+            } catch (error: Exception) {
+                _statusMessage.value = error.localizedMessage.orEmpty()
+                _operationOutcome.value = OperationOutcome.FAILED
+            } finally {
+                password.fill('0')
+                _isOperationActive.value = false
+                _isPaused.value = false
+                if (foregroundService) CryptoService.stopService(application)
+            }
+        }
+    }
+
+    private fun launchBackgroundBatch(
+        operation: String,
+        uris: List<Uri>,
+        password: CharArray,
+        method: EncryptionMethod,
+        deleteOriginal: Boolean,
+        integrity: Boolean
+    ) {
+        val outputUri = _currentOutputUri.value
+        val keyfileUri = _keyfileUri.value
+        launchFileOperation(password, foregroundService = false) {
+            _progressBatchId.value = batchEncryptionManager.enqueueBatch(
+                operation, uris, password, method, deleteOriginal, integrity, outputUri, keyfileUri
+            )
+        }
+    }
+
     fun encryptFiles(
         uris: List<Uri>,
         password: CharArray,
@@ -432,30 +509,16 @@ class MainViewModel @Inject constructor(
         enableIntegrityCheck: Boolean = false
     ) {
         if (uris.isEmpty()) return
-        
         if (uris.size > BATCH_THRESHOLD) {
-            batchEncryptionManager.enqueueBatch(
-                operation = com.obfs.encrypt.services.EncryptionWorker.OPERATION_ENCRYPT,
-                uris = uris,
-                password = password,
-                method = method,
-                deleteOriginal = deleteOriginal,
-                enableIntegrity = enableIntegrityCheck
-            )
-            _statusMessage.value = "Batch encryption started in background..."
+            launchBackgroundBatch(EncryptionWorker.OPERATION_ENCRYPT, uris, password, method,
+                deleteOriginal, enableIntegrityCheck)
             return
         }
 
-        currentJob = viewModelScope.launch(Dispatchers.IO) {
-            _isOperationActive.value = true
-            _progress.value = 0f
-            _isPaused.value = false
+        launchFileOperation(password) {
             _progressState.value = ProgressState(totalFiles = uris.size)
-            CryptoService.startService(application)
+            val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
             try {
-                // Read keyfile if set
-                val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
-
                 uris.forEachIndexed { index, uri ->
                     _statusMessage.value = "Encrypting file ${index + 1} of ${uris.size}..."
                     val fileName = getFileNameFromUri(uri)
@@ -488,6 +551,8 @@ class MainViewModel @Inject constructor(
                                 secureDelete = deleteOriginal
                             )
                         )
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (e: Exception) {
                         // Add failed operation to history
                         historyRepository.addHistoryItem(
@@ -503,17 +568,12 @@ class MainViewModel @Inject constructor(
                         throw e
                     }
                 }
-                _statusMessage.value = "Encryption Complete!"
-                _progress.value = 1f
+                completeOperation("Encryption Complete!")
                 
                 // Request password save if biometric is enabled
                 requestPasswordSave(password)
-            } catch (e: Exception) {
-                _statusMessage.value = "Error: ${e.localizedMessage}"
             } finally {
-                password.fill('0')
-                _isOperationActive.value = false
-                CryptoService.stopService(application)
+                keyfileBytes?.fill(0)
             }
         }
     }
@@ -525,19 +585,14 @@ class MainViewModel @Inject constructor(
         deleteOriginal: Boolean = false,
         enableIntegrityCheck: Boolean = false
     ) {
-        currentJob = viewModelScope.launch(Dispatchers.IO) {
-            _isOperationActive.value = true
-            _progress.value = 0f
-            _isPaused.value = false
-            CryptoService.startService(application)
+        launchFileOperation(password) {
+            val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
             try {
-                // Read keyfile if set
-                val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
-
-                val rootFolder = DocumentFile.fromTreeUri(application, treeUri)
-                if (rootFolder != null && rootFolder.isDirectory) {
+                val rootFolder = DocumentFile.fromTreeUri(application, treeUri)?.takeIf { it.isDirectory }
+                    ?: throw IllegalArgumentException("Could not read the selected folder")
                     val files = mutableListOf<DocumentFile>()
                     collectDocumentFiles(rootFolder, files)
+                    require(files.isNotEmpty()) { "No files to encrypt" }
                     _progressState.value = ProgressState(totalFiles = files.size)
                     files.forEachIndexed { index, file ->
                         _statusMessage.value = "Encrypting ${file.name} (${index + 1}/${files.size})"
@@ -552,18 +607,12 @@ class MainViewModel @Inject constructor(
                             totalFiles = files.size
                         )
                     }
-                    _statusMessage.value = "Folder Encryption Complete!"
-                    _progress.value = 1f
+                    completeOperation("Folder Encryption Complete!")
                     
                     // Request password save if biometric is enabled
                     requestPasswordSave(password)
-                }
-            } catch (e: Exception) {
-                _statusMessage.value = "Error: ${e.localizedMessage}"
             } finally {
-                password.fill('0')
-                _isOperationActive.value = false
-                CryptoService.stopService(application)
+                keyfileBytes?.fill(0)
             }
         }
     }
@@ -575,29 +624,16 @@ class MainViewModel @Inject constructor(
         verifyIntegrity: Boolean = true
     ) {
         if (uris.isEmpty()) return
-
         if (uris.size > BATCH_THRESHOLD) {
-            batchEncryptionManager.enqueueBatch(
-                operation = com.obfs.encrypt.services.EncryptionWorker.OPERATION_DECRYPT,
-                uris = uris,
-                password = password,
-                deleteOriginal = deleteOriginal,
-                enableIntegrity = verifyIntegrity
-            )
-            _statusMessage.value = "Batch decryption started in background..."
+            launchBackgroundBatch(EncryptionWorker.OPERATION_DECRYPT, uris, password,
+                EncryptionMethod.STANDARD, deleteOriginal, verifyIntegrity)
             return
         }
 
-        currentJob = viewModelScope.launch(Dispatchers.IO) {
-            _isOperationActive.value = true
-            _progress.value = 0f
-            _isPaused.value = false
+        launchFileOperation(password) {
             _progressState.value = ProgressState(totalFiles = uris.size)
-            CryptoService.startService(application)
+            val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
             try {
-                // Read keyfile if set
-                val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
-                
                 uris.forEachIndexed { index, uri ->
                     _statusMessage.value = "Decrypting file ${index + 1} of ${uris.size}..."
                     val fileName = getFileNameFromUri(uri)
@@ -616,14 +652,9 @@ class MainViewModel @Inject constructor(
                     )
                     _lastDecryptionResult.value = result
                 }
-                _statusMessage.value = "Decryption Complete!"
-                _progress.value = 1f
-            } catch (e: Exception) {
-                _statusMessage.value = "Error: ${e.localizedMessage}"
+                completeOperation("Decryption Complete!")
             } finally {
-                password.fill('0')
-                _isOperationActive.value = false
-                CryptoService.stopService(application)
+                keyfileBytes?.fill(0)
             }
         }
     }

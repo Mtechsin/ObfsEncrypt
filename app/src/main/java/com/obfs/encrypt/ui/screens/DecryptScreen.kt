@@ -3,13 +3,6 @@ package com.obfs.encrypt.ui.screens
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,6 +26,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -40,9 +35,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,166 +51,128 @@ import com.obfs.encrypt.ui.components.ActionCard
 import com.obfs.encrypt.ui.components.FilePickerLauncher
 import com.obfs.encrypt.ui.components.PickType
 import com.obfs.encrypt.viewmodel.MainViewModel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+private enum class DecryptDialogStep { OUTPUT, AUTHENTICATE, PASSWORD }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DecryptScreen(
     viewModel: MainViewModel,
     onNavigateBack: () -> Unit,
-    onNavigateToProgress: (String) -> Unit
+    onNavigateToProgress: (String) -> Unit,
+    incomingFile: Uri? = null,
+    onIncomingFileHandled: (Uri) -> Unit = {}
 ) {
     val activity = LocalContext.current as ComponentActivity
     var pickType by remember { mutableStateOf(PickType.NONE) }
-    var selectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showOutputDialog by remember { mutableStateOf(false) }
-    var showPasswordDialog by remember { mutableStateOf(false) }
-    var selectedOutputUri by remember { mutableStateOf<Uri?>(null) }
-    var dialogStep by remember { mutableIntStateOf(0) } // 0=none, 1=output, 2=password
-    var visible by remember { mutableStateOf(false) }
-    
+    var selectedUris by rememberSaveable { mutableStateOf(arrayListOf<Uri>()) }
+    var dialogStep by rememberSaveable { mutableStateOf<DecryptDialogStep?>(null) }
+    var pickedUris by rememberSaveable { mutableStateOf<ArrayList<Uri>?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(incomingFile, pickedUris) {
+        val candidates = incomingFile?.let(::listOf) ?: pickedUris ?: return@LaunchedEffect
+        val valid = withContext(Dispatchers.IO) { candidates.filter { activity.isObfsUri(it) } }
+        selectedUris = ArrayList(valid)
+        dialogStep = if (valid.isNotEmpty()) DecryptDialogStep.OUTPUT else null
+        // Keep the snackbar coroutine alive when the pending request is acknowledged.
+        if (valid.size != candidates.size) {
+            snackbarHostState.showSnackbar(activity.getString(R.string.invalid_obfs_selection))
+        }
+        pickedUris = null
+        incomingFile?.let(onIncomingFileHandled)
+    }
+
     // Biometric quick decrypt
     val biometricAvailable = viewModel.biometricAuthManager.canAuthenticate() ==
             com.obfs.encrypt.security.BiometricStatus.AVAILABLE
     val hasStoredPassword = viewModel.biometricAuthManager.hasStoredPassword()
     val isBiometricEnabled = viewModel.biometricAuthManager.isBiometricEnabled()
-    var isAuthenticating by remember { mutableStateOf(false) }
     var biometricError by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        delay(100)
-        visible = true
-    }
-
-    // Step 1: File selected, show output dialog
-    LaunchedEffect(selectedUris) {
-        if (selectedUris.isNotEmpty()) {
-            dialogStep = 1
-        }
-    }
-
-    // Handle dialog sequencing
     LaunchedEffect(dialogStep) {
-        when (dialogStep) {
-            2 -> {
-                delay(150)
-                
-                // If biometric quick decrypt is enabled and files are selected, authenticate immediately
-                if (biometricAvailable && hasStoredPassword && isBiometricEnabled && selectedUris.isNotEmpty()) {
-                    // Authenticate and decrypt
-                    isAuthenticating = true
-                    biometricError = null
+        if (dialogStep == DecryptDialogStep.AUTHENTICATE) {
+            // If biometric quick decrypt is enabled and files are selected, authenticate immediately
+            if (biometricAvailable && hasStoredPassword && isBiometricEnabled && selectedUris.isNotEmpty()) {
+                // Authenticate and decrypt
+                biometricError = null
 
-                    val result = viewModel.biometricAuthManager.authenticate(
-                        activity = activity as androidx.fragment.app.FragmentActivity,
-                        title = activity.getString(R.string.quick_decrypt),
-                        subtitle = activity.getString(R.string.auth_stored_password_subtitle)
-                    )
+                val result = viewModel.biometricAuthManager.authenticate(
+                    activity = activity as androidx.fragment.app.FragmentActivity,
+                    title = activity.getString(R.string.quick_decrypt),
+                    subtitle = activity.getString(R.string.auth_stored_password_subtitle)
+                )
 
-                    when (result) {
-                        is BiometricResult.Success -> {
-                            val storedPassword = viewModel.getStoredPassword()
-                            if (storedPassword != null) {
-                                // Start decryption with stored password
-                                viewModel.decryptFiles(selectedUris, storedPassword, deleteOriginal = false)
-                                selectedUris = emptyList()
-                                onNavigateToProgress("decrypt")
-                            } else {
-                                biometricError = activity.getString(R.string.failed)
-                                isAuthenticating = false
-                                showPasswordDialog = true
-                            }
-                        }
-                        is BiometricResult.Cancelled,
-                        is BiometricResult.UserCancelled -> {
-                            biometricError = activity.getString(R.string.cancel)
-                            isAuthenticating = false
-                            showPasswordDialog = true
-                        }
-                        is BiometricResult.NotEnrolled -> {
-                            biometricError = activity.getString(R.string.not_available)
-                            isAuthenticating = false
-                            showPasswordDialog = true
-                        }
-                        is BiometricResult.Error -> {
-                            biometricError = result.message
-                            isAuthenticating = false
-                            showPasswordDialog = true
-                        }
-                        else -> {
+                when (result) {
+                    is BiometricResult.Success -> {
+                        val storedPassword = viewModel.getStoredPassword()
+                        if (storedPassword != null) {
+                            // Start decryption with stored password
+                            viewModel.decryptFiles(selectedUris, storedPassword, deleteOriginal = false)
+                            selectedUris = arrayListOf()
+                            dialogStep = null
+                            onNavigateToProgress("decrypt")
+                        } else {
                             biometricError = activity.getString(R.string.failed)
-                            isAuthenticating = false
-                            showPasswordDialog = true
+                                dialogStep = DecryptDialogStep.PASSWORD
                         }
                     }
-                } else {
-                    showPasswordDialog = true
+                    is BiometricResult.Cancelled,
+                    is BiometricResult.UserCancelled -> {
+                        biometricError = activity.getString(R.string.cancel)
+                        dialogStep = DecryptDialogStep.PASSWORD
+                    }
+                    is BiometricResult.NotEnrolled -> {
+                        biometricError = activity.getString(R.string.not_available)
+                        dialogStep = DecryptDialogStep.PASSWORD
+                    }
+                    is BiometricResult.Error -> {
+                        biometricError = result.message
+                        dialogStep = DecryptDialogStep.PASSWORD
+                    }
+                    else -> {
+                        biometricError = activity.getString(R.string.failed)
+                        dialogStep = DecryptDialogStep.PASSWORD
+                    }
                 }
+            } else {
+                dialogStep = DecryptDialogStep.PASSWORD
             }
         }
     }
 
     FilePickerLauncher(pickType = pickType) { uris ->
         pickType = PickType.NONE
-        selectedUris = uris.filter { uri -> activity.isObfsUri(uri) }
-        showOutputDialog = selectedUris.isNotEmpty()
+        if (uris.isNotEmpty()) pickedUris = ArrayList(uris)
     }
 
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        uri?.let {
-            activity.contentResolver.takePersistableUriPermission(
-                it,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            selectedOutputUri = it
-            // Auto-advance after folder selection
-            dialogStep = 2
-            showOutputDialog = false
-        }
-    }
-
-    if (showOutputDialog) {
+    if (dialogStep == DecryptDialogStep.OUTPUT) {
         val currentOutputUri by viewModel.currentOutputUri.collectAsState()
 
         OutputLocationDialog(
             currentOutputUri = currentOutputUri,
-            selectedUri = selectedOutputUri,
-            onSelectCustomFolder = { folderPickerLauncher.launch(null) },
-            onClearCustomFolder = {
-                selectedOutputUri = null
-                dialogStep = 2
-                showOutputDialog = false
-            },
             onDismiss = {
-                showOutputDialog = false
-                selectedUris = emptyList()
-                dialogStep = 0
+                selectedUris = arrayListOf()
+                dialogStep = null
             },
             onConfirm = { uri ->
                 viewModel.setCurrentOutputDirectory(uri)
-                showOutputDialog = false
-                dialogStep = 2
+                dialogStep = DecryptDialogStep.AUTHENTICATE
             }
         )
     }
 
-    if (showPasswordDialog) {
+    if (dialogStep == DecryptDialogStep.PASSWORD) {
         PasswordDialog(
              uris = selectedUris,
              isFolder = false,
-             onDismiss = {
-                 showPasswordDialog = false
-                 dialogStep = 1
-                 showOutputDialog = true
-             },
+             onDismiss = { dialogStep = DecryptDialogStep.OUTPUT },
              onConfirm = { password, deleteOriginal ->
-                  showPasswordDialog = false
-                  dialogStep = 0
+                  dialogStep = null
                   viewModel.decryptFiles(selectedUris, password, deleteOriginal)
-                  selectedUris = emptyList()
+                  selectedUris = arrayListOf()
                   onNavigateToProgress("decrypt")
              },
              showDeleteOption = true,
@@ -225,6 +182,7 @@ fun DecryptScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -334,37 +292,28 @@ fun DecryptScreen(
                  Spacer(modifier = Modifier.height(16.dp))
              }
 
-             AnimatedVisibility(
-                 visible = visible,
-                 enter = fadeIn() + scaleIn(initialScale = 0.9f, animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy))
-             ) {
-                 ActionCard(
-                     title = stringResource(R.string.select_obfs_files),
-                     subtitle = stringResource(R.string.select_obfs_files_subtitle),
-                     icon = Icons.Default.FileOpen,
-                     onClick = { pickType = PickType.OBFS_MULTIPLE },
-                     modifier = Modifier
-                  )
-             }
+             ActionCard(
+                 title = stringResource(R.string.select_obfs_files),
+                 subtitle = stringResource(R.string.select_obfs_files_subtitle),
+                 icon = Icons.Default.FileOpen,
+                 onClick = { pickType = PickType.OBFS_MULTIPLE }
+             )
         }
     }
 }
 
 private fun android.content.Context.isObfsUri(uri: Uri): Boolean {
-    val displayName = contentResolver.query(
-        uri,
-        arrayOf(OpenableColumns.DISPLAY_NAME),
-        null,
-        null,
-        null
-    )?.use { cursor ->
-        if (cursor.moveToFirst()) {
-            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (index >= 0) cursor.getString(index) else null
-        } else {
-            null
+    return try {
+        val displayName = contentResolver.query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
         }
+        contentResolver.getType(uri) == "application/x-obfs" ||
+            (displayName ?: uri.lastPathSegment.orEmpty()).endsWith(".obfs", ignoreCase = true)
+    } catch (_: IllegalArgumentException) {
+        false
+    } catch (_: SecurityException) {
+        false
     }
-
-    return (displayName ?: uri.lastPathSegment.orEmpty()).endsWith(".obfs", ignoreCase = true)
 }

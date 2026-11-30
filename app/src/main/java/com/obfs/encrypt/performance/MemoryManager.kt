@@ -3,6 +3,7 @@ package com.obfs.encrypt.performance
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
+import coil.Coil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -117,17 +118,7 @@ class MemoryManager private constructor(
             else -> MemoryLevel.NORMAL
         }
 
-        _memoryLevel.value = memoryLevel
-        
-        // Notify all registered callbacks
-        scope.launch {
-            trimCallbacks.forEach { it.invoke(memoryLevel) }
-        }
-
-        // Automatically clear caches on critical memory
-        if (memoryLevel == MemoryLevel.CRITICAL) {
-            clearAllCaches()
-        }
+        handleMemoryLevel(memoryLevel)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -135,44 +126,25 @@ class MemoryManager private constructor(
     }
 
     override fun onLowMemory() {
-        _memoryLevel.value = MemoryLevel.CRITICAL
-        clearAllCaches()
+        handleMemoryLevel(MemoryLevel.CRITICAL)
+    }
+
+    private fun handleMemoryLevel(level: MemoryLevel) {
+        _memoryLevel.value = level
+        if (level >= MemoryLevel.LOW) {
+            Coil.imageLoader(application).memoryCache?.clear()
+        }
+        scope.launch {
+            trimCallbacks.forEach { it(level) }
+        }
     }
 
     /**
-     * Clear all application caches.
-     */
-    private fun clearAllCaches() {
-        // Clear Coil image cache
-        application.applicationContext.let { ctx ->
-            CoilImageLoader.clearCache(ctx)
-        }
-
-        // Clear code cache
-        try {
-            application.codeCacheDir.listFiles()?.forEach { it.delete() }
-        } catch (e: Exception) {
-            // Ignore
-        }
-
-        // Clear regular cache
-        try {
-            application.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
-        } catch (e: Exception) {
-            // Ignore
-        }
-
-        // Suggest GC run (not guaranteed)
-        System.gc()
-    }
-
-    /**
-     * Perform aggressive memory cleanup.
-     * Call this before memory-intensive operations.
+     * Release cached images when the heap is under pressure.
      */
     fun performCleanup() {
         if (isMemoryLow()) {
-            clearAllCaches()
+            Coil.imageLoader(application).memoryCache?.clear()
         }
     }
 

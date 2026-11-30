@@ -1,12 +1,13 @@
 package com.obfs.encrypt
 
-import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,24 +20,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.core.os.LocaleListCompat
+import androidx.core.os.BundleCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.obfs.encrypt.data.AppDirectoryManager
 import com.obfs.encrypt.data.PermissionHelper
-import com.obfs.encrypt.performance.CoilImageLoader
 import com.obfs.encrypt.performance.MemoryManager
-import com.obfs.encrypt.performance.MemoryManager.Companion.isMemoryLow
 import com.obfs.encrypt.performance.memoryManager
 import com.obfs.encrypt.ui.components.AuthDialog
 import com.obfs.encrypt.ui.components.PermissionDialog
 import com.obfs.encrypt.ui.components.PermissionGrantedDialog
 import androidx.activity.viewModels
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.navigation.compose.rememberNavController
 import com.obfs.encrypt.ui.navigation.AppNavigation
 import com.obfs.encrypt.ui.screens.AppDirectoryManagerInstanceHolder
 import com.obfs.encrypt.ui.theme.ObfsEncryptTheme
-import com.obfs.encrypt.ui.utils.LanguageManager
 import com.obfs.encrypt.security.AppLockManager
 import com.obfs.encrypt.security.AppPasswordManager
 import com.obfs.encrypt.security.BiometricAuthManager
@@ -67,8 +68,8 @@ class MainActivity : AppCompatActivity() {
     var hasPermission by mutableStateOf(false)
     var showPermissionDialog by mutableStateOf(false)
     var showPermissionGrantedDialog by mutableStateOf(false)
-    var showBiometricDialog by mutableStateOf(false)
-    var showOnboarding by mutableStateOf(false)
+    private var showOnboarding by mutableStateOf<Boolean?>(null)
+    private var incomingFile by mutableStateOf<Uri?>(null)
     var outputFolderPath by mutableStateOf("")
     
     private val permissionLauncher = registerForActivityResult(
@@ -86,11 +87,6 @@ class MainActivity : AppCompatActivity() {
             outputFolderPath = appDirectoryManager.getOutputDirectoryPath()
             showPermissionGrantedDialog = true
         }
-
-        // Notification permission doesn't block the app, but we want it for progress
-        val notificationGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            permissions[android.Manifest.permission.POST_NOTIFICATIONS] == true
-        } else true
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -103,12 +99,22 @@ class MainActivity : AppCompatActivity() {
             android.view.WindowManager.LayoutParams.FLAG_SECURE
         )
 
-        // Apply saved language preference
+        incomingFile = if (savedInstanceState == null) {
+            getIncomingFile(intent)
+        } else {
+            BundleCompat.getParcelable(savedInstanceState, INCOMING_FILE, Uri::class.java)
+        }
+
+        val settingsRepository = (application as ObfsApp).settingsRepository
         lifecycleScope.launch {
-            val settingsRepository = (application as ObfsApp).settingsRepository
-            val language = settingsRepository.language.first()
-            if (language != "system") {
-                LanguageManager.applyLocale(this@MainActivity, language)
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                settingsRepository.language.collect { language ->
+                    val locales = if (language == "system") LocaleListCompat.getEmptyLocaleList()
+                    else LocaleListCompat.forLanguageTags(language)
+                    if (AppCompatDelegate.getApplicationLocales() != locales) {
+                        AppCompatDelegate.setApplicationLocales(locales)
+                    }
+                }
             }
         }
 
@@ -118,22 +124,6 @@ class MainActivity : AppCompatActivity() {
         // Initialize memory manager for automatic memory optimization
         memoryManager = application.memoryManager
 
-        // Register memory trim callbacks for cache cleanup
-        memoryManager.registerTrimCallback { level ->
-            when (level) {
-                MemoryManager.MemoryLevel.MODERATE -> {
-                    // Trim image caches on moderate memory pressure
-                    CoilImageLoader.clearMemoryCache()
-                }
-                MemoryManager.MemoryLevel.LOW,
-                MemoryManager.MemoryLevel.CRITICAL -> {
-                    // Clear all caches on low/critical memory
-                    CoilImageLoader.clearCache(this)
-                }
-                MemoryManager.MemoryLevel.NORMAL -> {}
-            }
-        }
-
         AppDirectoryManagerInstanceHolder.manager = appDirectoryManager
 
         // Initial permission check
@@ -141,52 +131,25 @@ class MainActivity : AppCompatActivity() {
 
         // Check onboarding status
         lifecycleScope.launch {
-            val settingsRepository = (application as ObfsApp).settingsRepository
             val onboardingCompleted = settingsRepository.onboardingCompleted.first()
             showOnboarding = !onboardingCompleted
         }
 
-        if (!hasPermission) {
+        if (!hasPermission && intent.action != Intent.ACTION_VIEW) {
             showPermissionDialog = true
         } else {
             outputFolderPath = appDirectoryManager.getOutputDirectoryPath()
         }
 
-        // Observe app lock state
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                appLockManager.isLocked.collect { isLocked ->
-                    val isLockEnabled = appLockManager.isLockEnabled.value
-                    val isPasswordSet = appPasswordManager.isPasswordSet()
-                    showBiometricDialog = isLocked && isLockEnabled && isPasswordSet
-                }
-            }
-        }
-
-        // Observe language changes
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.STARTED) {
-                mainViewModel.language.collect { language ->
-                    if (language != "system") {
-                        LanguageManager.applyLocale(this@MainActivity, language)
-                    }
-                }
-            }
-        }
-
         setContent {
+            val navController = rememberNavController()
             val themeMode by mainViewModel.themeMode.collectAsState()
             val appTheme by mainViewModel.appTheme.collectAsState()
             val dynamicColor by mainViewModel.dynamicColor.collectAsState()
             val amoledMode by mainViewModel.amoledMode.collectAsState()
-            // Fixed CRIT-05: derive lock directly from flows so the value
-            // survives activity recreation. The old activity-local
-            // showBiometricDialog reset to false before RESUMED collectors
-            // ran, briefly exposing content. Content is now gated on lock.
             val isLocked by appLockManager.isLocked.collectAsState()
             val isLockEnabled by appLockManager.isLockEnabled.collectAsState()
-            val isPasswordSet = appPasswordManager.isPasswordSet()
-            val lockActive = isLocked && isLockEnabled && isPasswordSet
+            val lockActive = isLocked && isLockEnabled && appPasswordManager.isPasswordSet()
 
             ObfsEncryptTheme(
                 themeMode = themeMode,
@@ -205,47 +168,44 @@ class MainActivity : AppCompatActivity() {
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Locked",
+                                text = stringResource(R.string.app_locked),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    } else {
-                        AppNavigation()
+                    } else if (showOnboarding == true) {
+                        com.obfs.encrypt.ui.screens.OnboardingTutorialScreen(
+                            onOnboardingComplete = {
+                                mainViewModel.completeOnboarding()
+                                showOnboarding = false
+                            }
+                        )
+                    } else if (showOnboarding == false) {
+                        AppNavigation(
+                            navController = navController,
+                            mainViewModel = mainViewModel,
+                            incomingFile = incomingFile,
+                            onIncomingFileHandled = { handled ->
+                                if (incomingFile == handled) incomingFile = null
+                            }
+                        )
                     }
                 }
 
-                // Show onboarding on first run
-                if (showOnboarding) {
-                    com.obfs.encrypt.ui.screens.OnboardingTutorialScreen(
-                        onOnboardingComplete = {
-                            mainViewModel.completeOnboarding()
-                            showOnboarding = false
-                        }
-                    )
-                }
-
                 // Show permission dialogs when needed
-                if (showPermissionDialog) {
+                if (!lockActive && showOnboarding == false && showPermissionDialog && incomingFile == null) {
                     PermissionDialog(
                         onGrantPermission = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                 // Android 11+: Open settings for storage
                                 PermissionHelper.requestStoragePermission(this@MainActivity)
                                 
-                                // Also request notification permission if needed (Android 13+)
-                                if (!PermissionHelper.hasNotificationPermission(this@MainActivity)) {
-                                    PermissionHelper.requestNotificationPermission(this@MainActivity)
-                                }
                             } else {
                                 // Android 10 and below: Use runtime permission launcher
                                 val perms = mutableListOf(
                                     android.Manifest.permission.READ_EXTERNAL_STORAGE,
                                     android.Manifest.permission.WRITE_EXTERNAL_STORAGE
                                 )
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    perms.add(android.Manifest.permission.POST_NOTIFICATIONS)
-                                }
                                 permissionLauncher.launch(perms.toTypedArray())
                             }
                             showPermissionDialog = false
@@ -257,7 +217,7 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
 
-                if (showPermissionGrantedDialog) {
+                if (!lockActive && showOnboarding == false && showPermissionGrantedDialog) {
                     PermissionGrantedDialog(
                         outputFolderPath = outputFolderPath,
                         onContinue = {
@@ -282,19 +242,24 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
 
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                val hadPermission = hasPermission
-                hasPermission = PermissionHelper.hasStoragePermission(this@MainActivity)
-
-                if (hasPermission && !hadPermission) {
-                    outputFolderPath = appDirectoryManager.getOutputDirectoryPath()
-                    showPermissionDialog = false
-                    showPermissionGrantedDialog = true
-                }
-            }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        getIncomingFile(intent)?.let {
+            showPermissionDialog = false
+            incomingFile = it
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putParcelable(INCOMING_FILE, incomingFile)
+    }
+
+    private fun getIncomingFile(intent: Intent): Uri? {
+        return intent.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "content" }
     }
 
     override fun onResume() {
@@ -308,23 +273,10 @@ class MainActivity : AppCompatActivity() {
             showPermissionGrantedDialog = true
         }
 
-        // Perform memory cleanup on resume if memory is low
-        if (isMemoryLow()) {
-            memoryManager.performCleanup()
-        }
-    }
-
-    override fun onLowMemory() {
-        super.onLowMemory()
-        // Force cleanup on low memory
         memoryManager.performCleanup()
     }
 
-    override fun onDestroy() {
-        super.onDestroy()
-        // Clean up Coil image loader to prevent leaks
-        CoilImageLoader.dispose()
-        // Unregister memory manager
-        memoryManager.dispose()
+    private companion object {
+        const val INCOMING_FILE = "incoming_file"
     }
 }

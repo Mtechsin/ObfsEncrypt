@@ -18,9 +18,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.obfs.encrypt.R
 
 @Composable
 fun SearchEmptyState(
@@ -44,7 +46,7 @@ fun SearchEmptyState(
             )
             androidx.compose.foundation.layout.Spacer(modifier = Modifier.size(24.dp))
             Text(
-                text = "Searching...",
+                text = stringResource(R.string.file_search_in_progress),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface
@@ -66,7 +68,7 @@ fun SearchEmptyState(
             }
             androidx.compose.foundation.layout.Spacer(modifier = Modifier.size(24.dp))
             Text(
-                text = "No results found",
+                text = stringResource(R.string.no_results),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
@@ -89,7 +91,7 @@ fun SearchEmptyState(
                 androidx.compose.foundation.layout.Spacer(modifier = Modifier.size(8.dp))
             }
             Text(
-                text = "Try a different search term or enable subfolder search",
+                text = stringResource(R.string.file_search_empty_hint),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

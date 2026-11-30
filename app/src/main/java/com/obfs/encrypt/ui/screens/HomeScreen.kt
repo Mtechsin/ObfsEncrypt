@@ -1,11 +1,10 @@
 package com.obfs.encrypt.ui.screens
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -14,27 +13,25 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -67,30 +64,30 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -100,7 +97,6 @@ import com.obfs.encrypt.ui.components.FilePickerLauncher
 import com.obfs.encrypt.ui.components.PickType
 import com.obfs.encrypt.ui.theme.Motion
 import com.obfs.encrypt.viewmodel.MainViewModel
-import kotlinx.coroutines.delay
 import androidx.compose.material.icons.filled.CloudSync
 import com.obfs.encrypt.ui.components.WorkStatusSheet
 
@@ -128,8 +124,7 @@ fun HomeScreen(
     onNavigateToDecrypt: () -> Unit,
     onNavigateToFileBrowser: () -> Unit,
     onNavigateToProgress: (String) -> Unit,
-    onNavigateToHistory: () -> Unit,
-    restoreTabIndex: Int? = null
+    onNavigateToHistory: () -> Unit
 ) {
     val navItems = listOf(
         BottomNavItem(
@@ -144,105 +139,31 @@ fun HomeScreen(
         )
     )
 
-    var selectedTabIndex by rememberSaveable { mutableIntStateOf(restoreTabIndex ?: 0) }
-    var previousTabIndex by remember { mutableIntStateOf(0) }
+    val pagerState = rememberPagerState { navItems.size }
+    val scope = rememberCoroutineScope()
     var showWorkStatus by remember { mutableStateOf(false) }
+    val workInfos by viewModel.batchWorkInfo.collectAsState()
+    val hasActiveWork = workInfos.any { !it.state.isFinished }
 
-    val hasActiveWork by remember {
-        derivedStateOf {
-            viewModel.batchWorkInfo.value.any { !it.state.isFinished }
-        }
-    }
-
-    LaunchedEffect(restoreTabIndex) {
-        restoreTabIndex?.let { tabIndex ->
-            if (tabIndex != selectedTabIndex) {
-                selectedTabIndex = tabIndex
-            }
-        }
-    }
-
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        bottomBar = {
-            AnimatedNavigationBar(
-                items = navItems,
-                selectedIndex = selectedTabIndex,
-                onItemSelected = { index ->
-                    previousTabIndex = selectedTabIndex
-                    selectedTabIndex = index
-                }
+    ConnectedHomeTabs(pagerState, navItems) { tabIndex ->
+        when (tabIndex) {
+            0 -> EncryptTabContent(
+                viewModel = viewModel,
+                onNavigateToDecrypt = onNavigateToDecrypt,
+                onNavigateToSettings = onNavigateToSettings,
+                onNavigateToFileBrowser = onNavigateToFileBrowser,
+                onNavigateToProgress = onNavigateToProgress,
+                onNavigateToHistory = onNavigateToHistory,
+                currentTabIndex = tabIndex,
+                onShowWorkStatus = { showWorkStatus = true },
+                hasActiveWork = hasActiveWork
             )
-        }
-    ) { paddingValues ->
-        Box(modifier = Modifier.padding(paddingValues).fillMaxSize()) {
-            AnimatedContent(
-                targetState = selectedTabIndex,
-                transitionSpec = {
-                    val direction = if (targetState > initialState) 1 else -1
-
-                    val enter = slideInHorizontally(
-                        initialOffsetX = { fullWidth -> direction * fullWidth / 3 },
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    ) + fadeIn(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    ) + scaleIn(
-                        initialScale = 0.95f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    )
-
-                    val exit = slideOutHorizontally(
-                        targetOffsetX = { fullWidth -> -direction * fullWidth / 3 },
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    ) + fadeOut(
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    ) + scaleOut(
-                        targetScale = 0.95f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        )
-                    )
-
-                    enter togetherWith exit using SizeTransform(clip = true)
-                },
-                modifier = Modifier.fillMaxSize(),
-                label = "tab_transition"
-            ) { tabIndex ->
-                when (tabIndex) {
-                    0 -> EncryptTabContent(
-                        viewModel = viewModel,
-                        onNavigateToDecrypt = onNavigateToDecrypt,
-                        onNavigateToSettings = onNavigateToSettings,
-                        onNavigateToFileBrowser = onNavigateToFileBrowser,
-                        onNavigateToProgress = onNavigateToProgress,
-                        onNavigateToHistory = onNavigateToHistory,
-                        currentTabIndex = tabIndex,
-                        onShowWorkStatus = { showWorkStatus = true },
-                        hasActiveWork = hasActiveWork
-                    )
-                    1 -> FileBrowserScreen(
-                        onNavigateBack = { selectedTabIndex = 0 },
-                        onNavigateToProgress = onNavigateToProgress,
-                        viewModel = viewModel
-                    )
-                }
-            }
+            1 -> FileBrowserScreen(
+                onNavigateBack = { scope.launch { pagerState.animateScrollToPage(0) } },
+                onNavigateToProgress = onNavigateToProgress,
+                viewModel = viewModel,
+                isActive = pagerState.settledPage == 1
+            )
         }
     }
 
@@ -254,6 +175,29 @@ fun HomeScreen(
     }
 }
 
+@Composable
+internal fun ConnectedHomeTabs(
+    state: androidx.compose.foundation.pager.PagerState,
+    items: List<BottomNavItem>,
+    content: @Composable (Int) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    Scaffold(modifier = Modifier.fillMaxSize(), bottomBar = {
+        AnimatedNavigationBar(items = items, selectedIndex = state.currentPage,
+            pagePosition = { state.currentPage + state.currentPageOffsetFraction },
+            onItemSelected = { page ->
+                scope.launch {
+                    state.animateScrollToPage(page, animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 300f))
+                }
+            })
+    }) { padding ->
+        HorizontalPager(state = state, beyondViewportPageCount = 1,
+            modifier = Modifier.padding(padding).fillMaxSize().testTag("home_pager"), key = { it }) { page ->
+            content(page)
+        }
+    }
+}
 @Composable
 private fun WorkStatusSheetWrapper(
     viewModel: MainViewModel,
@@ -271,59 +215,53 @@ private fun WorkStatusSheetWrapper(
 internal fun AnimatedNavigationBar(
     items: List<BottomNavItem>,
     selectedIndex: Int,
-    onItemSelected: (Int) -> Unit
+    onItemSelected: (Int) -> Unit,
+    pagePosition: (() -> Float)? = null
 ) {
-    val density = LocalDensity.current
-    val isDarkTheme = isSystemInDarkTheme()
-    var barWidth by remember { mutableStateOf(0) }
-    val itemWidth = if (items.isNotEmpty() && barWidth > 0) barWidth / items.size else 0
-    val indicatorOffsetPx by animateFloatAsState(
-        targetValue = (selectedIndex * itemWidth + itemWidth / 2).toFloat(),
-        animationSpec = Motion.IndicatorSlideSpring,
-        label = "indicator_offset"
-    )
-    val pillWidth = 64.dp
-    val pillHeight = 32.dp
+    if (items.isEmpty()) return
+    val staticPosition = if (pagePosition == null) {
+        animateFloatAsState(
+            targetValue = selectedIndex.toFloat(),
+            animationSpec = Motion.IndicatorSlideSpring,
+            label = "tab_position"
+        )
+    } else null
+    val indicatorTop = 10.dp
+    val indicatorHeight = 32.dp
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 8.dp
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(80.dp)
-                .onGloballyPositioned { coordinates ->
-                    barWidth = coordinates.size.width
-                }
-        ) {
-            if (barWidth > 0 && isDarkTheme) {
-                val pillWidthPx = with(density) { pillWidth.toPx() }
+        Column(Modifier.navigationBarsPadding()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val itemWidth = maxWidth / items.size
+                val pillWidth = minOf(64.dp, itemWidth)
                 Box(
                     modifier = Modifier
                         .offset {
+                            val page = (pagePosition?.invoke() ?: staticPosition?.value ?: selectedIndex.toFloat())
+                                .coerceIn(0f, items.lastIndex.toFloat())
                             IntOffset(
-                                x = (indicatorOffsetPx - pillWidthPx / 2f).toInt(),
-                                y = with(density) { 14.dp.roundToPx() }
+                                x = (itemWidth * (page + 0.5f) - pillWidth / 2).roundToPx(),
+                                y = indicatorTop.roundToPx()
                             )
                         }
-                        .size(width = pillWidth, height = pillHeight)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .size(width = pillWidth, height = indicatorHeight)
+                        .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(50))
                 )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxSize(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                items.forEachIndexed { index, item ->
-                    AnimatedNavItem(
-                        item = item,
-                        isSelected = selectedIndex == index,
-                        onClick = { onItemSelected(index) },
-                        modifier = Modifier.weight(1f)
-                    )
+                Row(Modifier.fillMaxWidth().selectableGroup()) {
+                    items.forEachIndexed { index, item ->
+                        AnimatedNavItem(
+                            item = item,
+                            isSelected = selectedIndex == index,
+                            onClick = { onItemSelected(index) },
+                            modifier = Modifier.weight(1f),
+                            indicatorTop = indicatorTop,
+                            indicatorHeight = indicatorHeight
+                        )
+                    }
                 }
             }
         }
@@ -335,15 +273,17 @@ private fun AnimatedNavItem(
     item: BottomNavItem,
     isSelected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier,
+    indicatorTop: androidx.compose.ui.unit.Dp,
+    indicatorHeight: androidx.compose.ui.unit.Dp
 ) {
     val iconTint by animateColorAsState(
         targetValue = if (isSelected) {
-            MaterialTheme.colorScheme.primary
+            MaterialTheme.colorScheme.onPrimaryContainer
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        animationSpec = tween(300),
+        animationSpec = tween(180),
         label = "nav_icon_tint"
     )
 
@@ -351,36 +291,31 @@ private fun AnimatedNavItem(
 
     Column(
         modifier = modifier
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                onClick()
-            }
-            .fillMaxSize(),
+            .selectable(
+                selected = isSelected,
+                role = Role.Tab,
+                onClick = onClick
+            )
+            .heightIn(min = 64.dp)
+            .padding(start = 8.dp, end = 8.dp, top = indicatorTop, bottom = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        verticalArrangement = Arrangement.Top
     ) {
         Box(
-            modifier = Modifier.size(24.dp),
+            modifier = Modifier.height(indicatorHeight),
             contentAlignment = Alignment.Center
         ) {
             AnimatedContent(
                 targetState = isSelected,
                 transitionSpec = {
-                    (fadeIn(animationSpec = tween(200)) +
-                            scaleIn(initialScale = 0.6f, animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ))) togetherWith
-                            (fadeOut(animationSpec = tween(150)) +
-                                    scaleOut(targetScale = 0.6f, animationSpec = tween(150)))
+                    (fadeIn(tween(160)) + scaleIn(initialScale = 0.9f, animationSpec = tween(180))) togetherWith
+                        fadeOut(tween(100))
                 },
                 label = "icon_crossfade"
             ) { selected ->
                 Icon(
                     imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                    contentDescription = title,
+                    contentDescription = null,
                     modifier = Modifier.size(24.dp),
                     tint = iconTint
                 )
@@ -391,9 +326,10 @@ private fun AnimatedNavItem(
 
         Text(
             text = title,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-            color = iconTint
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -419,175 +355,120 @@ private fun EncryptTabContent(
         onNavigateToProgress = onNavigateToProgress
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp)
-            .verticalScroll(rememberScrollState())
-    ) {
-        Spacer(modifier = Modifier.height(48.dp))
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 560.dp)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 24.dp)
+        ) {
+            EncryptTabHeader(
+                hasActiveWork = hasActiveWork,
+                currentTabIndex = currentTabIndex,
+                onShowWorkStatus = onShowWorkStatus,
+                onNavigateToHistory = onNavigateToHistory,
+                onNavigateToSettings = onNavigateToSettings
+            )
 
-        EncryptTabHeader(
-            hasActiveWork = hasActiveWork,
-            currentTabIndex = currentTabIndex,
-            onShowWorkStatus = onShowWorkStatus,
-            onNavigateToHistory = onNavigateToHistory,
-            onNavigateToSettings = onNavigateToSettings
-        )
+            Spacer(modifier = Modifier.height(24.dp))
 
-        Spacer(modifier = Modifier.height(40.dp))
+            MinimalActionButton(
+                icon = Icons.AutoMirrored.Outlined.InsertDriveFile,
+                title = stringResource(R.string.single_file),
+                subtitle = stringResource(R.string.encrypt_one_file),
+                onClick = { pickType = PickType.SINGLE }
+            )
 
-        MinimalActionButton(
-            icon = Icons.AutoMirrored.Outlined.InsertDriveFile,
-            title = stringResource(R.string.single_file),
-            subtitle = stringResource(R.string.encrypt_one_file),
-            onClick = { pickType = PickType.SINGLE }
-        )
+            Spacer(modifier = Modifier.height(12.dp))
 
-        Spacer(modifier = Modifier.height(12.dp))
+            MinimalActionButton(
+                icon = Icons.Outlined.FolderZip,
+                title = stringResource(R.string.multiple_files),
+                subtitle = stringResource(R.string.batch_encrypt),
+                onClick = { pickType = PickType.MULTIPLE }
+            )
 
-        MinimalActionButton(
-            icon = Icons.Outlined.FolderZip,
-            title = stringResource(R.string.multiple_files),
-            subtitle = stringResource(R.string.batch_encrypt),
-            onClick = { pickType = PickType.MULTIPLE }
-        )
+            Spacer(modifier = Modifier.height(12.dp))
 
-        Spacer(modifier = Modifier.height(12.dp))
+            MinimalActionButton(
+                icon = Icons.Outlined.CreateNewFolder,
+                title = stringResource(R.string.entire_folder),
+                subtitle = stringResource(R.string.encrypt_folder_recursive),
+                onClick = { pickType = PickType.FOLDER }
+            )
 
-        MinimalActionButton(
-            icon = Icons.Outlined.CreateNewFolder,
-            title = stringResource(R.string.entire_folder),
-            subtitle = stringResource(R.string.encrypt_folder_recursive),
-            onClick = { pickType = PickType.FOLDER }
-        )
+            Spacer(modifier = Modifier.height(24.dp))
 
-        Spacer(modifier = Modifier.height(32.dp))
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
 
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        )
+            Spacer(modifier = Modifier.height(16.dp))
 
-        Spacer(modifier = Modifier.height(24.dp))
+            MinimalSecondaryAction(
+                icon = Icons.Filled.LockOpen,
+                title = stringResource(R.string.decrypt_files),
+                onClick = onNavigateToDecrypt
+            )
 
-        MinimalSecondaryAction(
-            icon = Icons.Filled.LockOpen,
-            title = stringResource(R.string.decrypt_files),
-            onClick = onNavigateToDecrypt
-        )
-
-        Spacer(modifier = Modifier.height(100.dp))
+        }
     }
 }
 
+internal enum class EncryptionDialogStep { OUTPUT, METHOD, PASSWORD }
+
 @Composable
-private fun EncryptionFlowHandler(
+internal fun EncryptionFlowHandler(
     viewModel: MainViewModel,
     pickType: PickType,
     onPickTypeConsumed: () -> Unit,
     onNavigateToProgress: (String) -> Unit
 ) {
     var selectedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showOutputDialog by remember { mutableStateOf(false) }
-    var showMethodDialog by remember { mutableStateOf(false) }
     var selectedMethod by remember { mutableStateOf(EncryptionMethod.STANDARD) }
-    var showPasswordDialog by remember { mutableStateOf(false) }
-    var selectedOutputUri by remember { mutableStateOf<Uri?>(null) }
-    var dialogStep by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(selectedUris) {
-        if (selectedUris.isNotEmpty()) {
-            dialogStep = 1
-        }
-    }
-
-    LaunchedEffect(dialogStep) {
-        when (dialogStep) {
-            2 -> {
-                delay(150)
-                showMethodDialog = true
-            }
-            3 -> {
-                delay(150)
-                showPasswordDialog = true
-            }
-        }
-    }
+    var dialogStep by remember { mutableStateOf<EncryptionDialogStep?>(null) }
 
     FilePickerLauncher(pickType = pickType) { uris ->
         onPickTypeConsumed()
         selectedUris = uris
-        showOutputDialog = true
+        if (uris.isNotEmpty()) dialogStep = EncryptionDialogStep.OUTPUT
     }
 
-    val context = LocalContext.current
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        uri?.let {
-            context.contentResolver.takePersistableUriPermission(
-                it,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            selectedOutputUri = it
-            dialogStep = 2
-            showOutputDialog = false
-        }
-    }
-
-    if (showOutputDialog) {
+    if (dialogStep == EncryptionDialogStep.OUTPUT) {
         val currentOutputUri by viewModel.currentOutputUri.collectAsState()
 
         OutputLocationDialog(
             currentOutputUri = currentOutputUri,
-            selectedUri = selectedOutputUri,
-            onSelectCustomFolder = { folderPickerLauncher.launch(null) },
-            onClearCustomFolder = {
-                selectedOutputUri = null
-                dialogStep = 2
-                showOutputDialog = false
-            },
             onDismiss = {
-                showOutputDialog = false
                 selectedUris = emptyList()
-                dialogStep = 0
+                dialogStep = null
             },
             onConfirm = { uri ->
                 viewModel.setCurrentOutputDirectory(uri)
-                showOutputDialog = false
-                dialogStep = 2
+                dialogStep = EncryptionDialogStep.METHOD
             }
         )
     }
 
-    if (showMethodDialog) {
+    if (dialogStep == EncryptionDialogStep.METHOD) {
         EncryptionMethodDialog(
-            onDismiss = {
-                showMethodDialog = false
-                dialogStep = 1
-                showOutputDialog = true
-            },
+            initialMethod = selectedMethod,
+            onDismiss = { dialogStep = EncryptionDialogStep.OUTPUT },
             onConfirm = { method ->
                 selectedMethod = method
-                showMethodDialog = false
-                dialogStep = 3
+                dialogStep = EncryptionDialogStep.PASSWORD
             }
         )
     }
 
-    if (showPasswordDialog) {
+    if (dialogStep == EncryptionDialogStep.PASSWORD) {
         PasswordDialog(
             uris = selectedUris,
             isFolder = selectedUris.size == 1 && selectedUris.first().path?.contains("tree") == true,
-            onDismiss = {
-                showPasswordDialog = false
-                dialogStep = 2
-                showMethodDialog = true
-            },
+            onDismiss = { dialogStep = EncryptionDialogStep.METHOD },
             onConfirm = { password, deleteOriginal ->
-                showPasswordDialog = false
-                dialogStep = 0
+                dialogStep = null
                 val isFolder = selectedUris.size == 1 && selectedUris.first().path?.contains("tree") == true
                 if (isFolder) {
                     viewModel.encryptFolderTree(selectedUris.first(), password, selectedMethod, deleteOriginal)
@@ -649,11 +530,12 @@ private fun EncryptTabHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
+        Column(Modifier.weight(1f)) {
             Text(
-                text = "Encrypt",
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Medium,
+                text = stringResource(R.string.encrypt),
+                modifier = Modifier.testTag("encrypt_heading"),
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
         }
@@ -668,7 +550,7 @@ private fun EncryptTabHeader(
                 ) {
                     Icon(
                         imageVector = Icons.Default.CloudSync,
-                        contentDescription = "Background Tasks",
+                        contentDescription = stringResource(R.string.background_operations),
                         tint = if (hasActiveWork) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -716,24 +598,19 @@ private fun MinimalActionButton(
     onClick: () -> Unit
 ) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() },
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp)
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(18.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(20.dp),
+                .padding(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                color = MaterialTheme.colorScheme.primaryContainer,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.size(48.dp)
             ) {
@@ -745,7 +622,7 @@ private fun MinimalActionButton(
                         imageVector = icon,
                         contentDescription = null,
                         modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
             }
@@ -784,15 +661,11 @@ private fun MinimalSecondaryAction(
     onClick: () -> Unit
 ) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() },
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp)
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Row(
             modifier = Modifier

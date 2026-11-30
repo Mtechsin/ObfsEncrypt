@@ -1,18 +1,18 @@
 package com.obfs.encrypt.ui.navigation
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import android.net.Uri
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -20,16 +20,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.obfs.encrypt.ui.screens.DecryptScreen
-import com.obfs.encrypt.ui.screens.EncryptionExplainerDialog
-import com.obfs.encrypt.ui.screens.FileBrowserScreen
-import com.obfs.encrypt.ui.screens.HelpScreen
-import com.obfs.encrypt.ui.screens.HistoryScreen
-import com.obfs.encrypt.ui.screens.HomeScreen
-import com.obfs.encrypt.ui.screens.OnboardingTutorialScreen
-import com.obfs.encrypt.ui.screens.ProgressScreen
-import com.obfs.encrypt.ui.screens.SettingsScreen
-import com.obfs.encrypt.ui.theme.Motion
+import com.obfs.encrypt.ui.screens.*
 import com.obfs.encrypt.viewmodel.MainViewModel
 
 sealed class Screen(val route: String) {
@@ -37,7 +28,7 @@ sealed class Screen(val route: String) {
     object Decrypt : Screen("decrypt")
     object FileBrowser : Screen("file_browser")
     object FileBrowserWithFolder : Screen("file_browser/{folderPath}") {
-        fun createRoute(folderPath: String) = "file_browser/$folderPath"
+        fun createRoute(folderPath: String) = "file_browser/${Uri.encode(folderPath)}"
     }
     object Progress : Screen("progress/{operation}") {
         fun createRoute(operation: String) = "progress/$operation"
@@ -50,240 +41,114 @@ sealed class Screen(val route: String) {
     object Onboarding : Screen("onboarding")
 }
 
-/**
- * App Navigation using Compose Navigation
- * 
- * Why this approach:
- * We use `AnimatedContentTransitionScope` to provide premium sliding and fading 
- * transitions between screens. It leverages standard Navigation Compose paradigms.
- */
 @Composable
 fun AppNavigation(
     modifier: Modifier = Modifier,
     navController: NavHostController = rememberNavController(),
-    mainViewModel: MainViewModel? = null
+    mainViewModel: MainViewModel? = null,
+    incomingFile: Uri? = null,
+    onIncomingFileHandled: (Uri) -> Unit = {}
 ) {
     val vm = mainViewModel ?: hiltViewModel()
-    
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+    val navigate: (String) -> Unit = { route ->
+        navController.navigate(route) { launchSingleTop = true }
+    }
+    LaunchedEffect(incomingFile) {
+        if (incomingFile != null && navController.currentDestination?.route != Screen.Decrypt.route) {
+            navigate(Screen.Decrypt.route)
+        }
+    }
     NavHost(
         navController = navController,
         startDestination = Screen.Home.route,
-        modifier = modifier.fillMaxSize()
+        modifier = modifier.fillMaxSize(),
+        enterTransition = {
+            slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 8 * direction } +
+                fadeIn(tween(220))
+        },
+        exitTransition = {
+            slideOutHorizontally(tween(280, easing = FastOutSlowInEasing)) { -it / 16 * direction } +
+                fadeOut(tween(160))
+        },
+        popEnterTransition = {
+            slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 16 * direction } +
+                fadeIn(tween(200))
+        },
+        popExitTransition = {
+            slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 8 * direction } +
+                fadeOut(tween(180))
+        }
     ) {
-        composable(Screen.Home.route) { backStackEntry ->
-            val savedTabIndex = backStackEntry.savedStateHandle.get<Int?>("restoreTabIndex")
+        composable(Screen.Home.route) {
             HomeScreen(
                 viewModel = vm,
-                onNavigateToSettings = { tabIndex ->
-                    navController.currentBackStackEntry?.savedStateHandle?.set("currentTabIndex", tabIndex)
-                    navController.navigate(Screen.Settings.createRoute(tabIndex))
-                },
-                onNavigateToDecrypt = { navController.navigate(Screen.Decrypt.route) },
-                onNavigateToFileBrowser = { navController.navigate(Screen.FileBrowser.route) },
-                onNavigateToProgress = { operation -> navController.navigate(Screen.Progress.createRoute(operation)) },
-                onNavigateToHistory = { navController.navigate(Screen.History.route) },
-                restoreTabIndex = savedTabIndex
+                onNavigateToSettings = { navigate(Screen.Settings.createRoute(it)) },
+                onNavigateToDecrypt = { navigate(Screen.Decrypt.route) },
+                onNavigateToFileBrowser = { navigate(Screen.FileBrowser.route) },
+                onNavigateToProgress = { navigate(Screen.Progress.createRoute(it)) },
+                onNavigateToHistory = { navigate(Screen.History.route) }
             )
         }
-
         composable(Screen.FileBrowser.route) {
             FileBrowserScreen(
                 onNavigateBack = { navController.popBackStack() },
-                onNavigateToProgress = { operation -> navController.navigate(Screen.Progress.createRoute(operation)) },
+                onNavigateToProgress = { navigate(Screen.Progress.createRoute(it)) },
                 viewModel = vm
             )
         }
-
         composable(
-            route = Screen.FileBrowserWithFolder.route,
-            arguments = listOf(
-                navArgument("folderPath") { type = NavType.StringType }
-            ),
-            enterTransition = {
-                fadeIn(animationSpec = tween(300))
-            },
-            exitTransition = {
-                fadeOut(animationSpec = tween(300))
-            }
-        ) { backStackEntry ->
+            Screen.FileBrowserWithFolder.route,
+            arguments = listOf(navArgument("folderPath") { type = NavType.StringType })
+        ) { entry ->
             FileBrowserScreen(
                 onNavigateBack = { navController.popBackStack() },
-                onNavigateToProgress = { operation -> navController.navigate(Screen.Progress.createRoute(operation)) },
-                viewModel = vm
+                onNavigateToProgress = { navigate(Screen.Progress.createRoute(it)) },
+                viewModel = vm,
+                initialFolderPath = entry.arguments?.getString("folderPath")
             )
         }
-
         composable(Screen.Decrypt.route) {
             DecryptScreen(
                 viewModel = vm,
                 onNavigateBack = { navController.popBackStack() },
-                onNavigateToProgress = { operation -> navController.navigate(Screen.Progress.createRoute(operation)) }
+                onNavigateToProgress = { navigate(Screen.Progress.createRoute(it)) },
+                incomingFile = incomingFile,
+                onIncomingFileHandled = onIncomingFileHandled
             )
         }
-
-        composable(Screen.Progress.route) { backStackEntry ->
-            val operation = backStackEntry.arguments?.getString("operation") ?: "encrypt"
+        composable(Screen.Progress.route) { entry ->
             ProgressScreen(
                 viewModel = vm,
-                operation = operation,
+                operation = entry.arguments?.getString("operation") ?: "encrypt",
                 onNavigateBack = { navController.popBackStack() }
             )
         }
-
         composable(
-            route = Screen.Settings.route,
-            arguments = listOf(
-                navArgument("previousTabIndex") {
-                    type = NavType.IntType
-                    defaultValue = 0
-                }
-            ),
-            enterTransition = {
-                slideInHorizontally(
-                    initialOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeIn(animationSpec = tween(350, delayMillis = 50))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeOut(animationSpec = tween(300))
-            },
-            popEnterTransition = {
-                slideInHorizontally(
-                    initialOffsetX = { fullWidth -> -fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeIn(animationSpec = tween(300))
-            },
-            popExitTransition = {
-                slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeOut(animationSpec = tween(300))
-            }
-        ) { backStackEntry ->
-            val previousTabIndex = backStackEntry.arguments?.getInt("previousTabIndex") ?: 0
+            Screen.Settings.route,
+            arguments = listOf(navArgument("previousTabIndex") {
+                type = NavType.IntType
+                defaultValue = 0
+            })
+        ) { entry ->
             SettingsScreen(
                 viewModel = vm,
-                previousTabIndex = previousTabIndex,
-                onNavigateBack = { tabIndex ->
-                    navController.previousBackStackEntry?.savedStateHandle?.set("restoreTabIndex", tabIndex)
-                    navController.popBackStack()
-                },
-                onNavigateToHelp = {
-                    navController.navigate(Screen.Help.route)
-                }
+                previousTabIndex = entry.arguments?.getInt("previousTabIndex") ?: 0,
+                onNavigateBack = { navController.popBackStack() },
+                onNavigateToHelp = { navigate(Screen.Help.route) }
             )
         }
-
-        composable(
-            route = Screen.History.route,
-            enterTransition = {
-                slideInHorizontally(
-                    initialOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeIn(animationSpec = tween(350, delayMillis = 50))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeOut(animationSpec = tween(300))
-            },
-            popEnterTransition = {
-                slideInHorizontally(
-                    initialOffsetX = { fullWidth -> -fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeIn(animationSpec = tween(300))
-            },
-            popExitTransition = {
-                slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeOut(animationSpec = tween(300))
-            }
-        ) {
-            HistoryScreen(
-                onNavigateBack = { navController.popBackStack() }
-            )
+        composable(Screen.History.route) {
+            HistoryScreen(onNavigateBack = { navController.popBackStack() })
         }
-
-        composable(
-            route = Screen.Help.route,
-            enterTransition = {
-                slideInHorizontally(
-                    initialOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeIn(animationSpec = tween(350, delayMillis = 50))
-            },
-            exitTransition = {
-                slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeOut(animationSpec = tween(300))
-            },
-            popEnterTransition = {
-                slideInHorizontally(
-                    initialOffsetX = { fullWidth -> -fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeIn(animationSpec = tween(300))
-            },
-            popExitTransition = {
-                slideOutHorizontally(
-                    targetOffsetX = { fullWidth -> fullWidth },
-                    animationSpec = spring(
-                        dampingRatio = 0.8f,
-                        stiffness = Spring.StiffnessLow
-                    )
-                ) + fadeOut(animationSpec = tween(300))
-            }
-        ) {
-            HelpScreen(
-                onNavigateBack = { navController.popBackStack() }
-            )
+        composable(Screen.Help.route) {
+            HelpScreen(onNavigateBack = { navController.popBackStack() })
         }
-
         composable(Screen.Onboarding.route) {
-            OnboardingTutorialScreen(
-                onOnboardingComplete = {
-                    vm.completeOnboarding()
-                    navController.popBackStack()
-                }
-            )
+            OnboardingTutorialScreen(onOnboardingComplete = {
+                vm.completeOnboarding()
+                navController.popBackStack()
+            })
         }
     }
 }

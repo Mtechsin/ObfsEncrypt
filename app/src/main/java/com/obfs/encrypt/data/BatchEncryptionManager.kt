@@ -12,7 +12,6 @@ import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
 
 @Singleton
 class BatchEncryptionManager @Inject constructor(
@@ -28,7 +27,9 @@ class BatchEncryptionManager @Inject constructor(
         password: CharArray,
         method: EncryptionMethod = EncryptionMethod.STANDARD,
         deleteOriginal: Boolean = false,
-        enableIntegrity: Boolean = false
+        enableIntegrity: Boolean = false,
+        outputDirectory: Uri? = null,
+        keyfileUri: Uri? = null
     ): String {
         // Initialize KeyStore if not already
         if (!secureKeyStore.isInitialized()) {
@@ -40,50 +41,44 @@ class BatchEncryptionManager @Inject constructor(
             ?: throw SecurityException("Failed to encrypt password for batch operation")
 
         // Save encrypted password to a temporary file
-        val tempPasswordFile = File(context.cacheDir, "obfs_batch_${System.currentTimeMillis()}.bin")
-        tempPasswordFile.writeText(gson.toJson(encryptedPassword))
+        val tempPasswordFile = File.createTempFile("obfs_batch_", ".bin", context.cacheDir)
+        var urisFile: File? = null
+        try {
+            tempPasswordFile.writeText(gson.toJson(encryptedPassword))
 
-        // Fixed HIGH-06: WorkManager Data is capped at ~10KB. A JSON list of
-        // content URIs easily exceeds that for large batches / long URIs and
-        // throws IllegalStateException at enqueue time. Spill the URI list to
-        // a cache file and pass only the path (same pattern as the password).
-        val urisFile = File(context.cacheDir, "obfs_uris_${System.currentTimeMillis()}.json")
-        urisFile.writeText(gson.toJson(uris.map { it.toString() }))
+            // Large URI lists can exceed WorkManager's 10 KB input limit.
+            urisFile = File.createTempFile("obfs_uris_", ".json", context.cacheDir)
+            urisFile.writeText(gson.toJson(uris.map { it.toString() }))
 
-        val inputData = workDataOf(
-            EncryptionWorker.KEY_OPERATION to operation,
-            // Keep inline copy for small batches (back-compat); worker prefers file.
-            EncryptionWorker.KEY_FILE_URIS to "",
-            EncryptionWorker.KEY_FILE_URIS_FILE to urisFile.absolutePath,
-            EncryptionWorker.KEY_PASSWORD_FILE to tempPasswordFile.absolutePath,
-            EncryptionWorker.KEY_METHOD to method.name,
-            EncryptionWorker.KEY_DELETE_ORIGINAL to deleteOriginal,
-            EncryptionWorker.KEY_ENABLE_INTEGRITY to enableIntegrity
-        )
-
-        val constraints = Constraints.Builder()
-            .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
-            .setRequiresBatteryNotLow(true)
-            .build()
-
-        val workRequest = OneTimeWorkRequestBuilder<EncryptionWorker>()
-            .setInputData(inputData)
-            .setConstraints(constraints)
-            .setBackoffCriteria(
-                BackoffPolicy.EXPONENTIAL,
-                WorkRequest.MIN_BACKOFF_MILLIS,
-                java.util.concurrent.TimeUnit.MILLISECONDS
+            val inputData = workDataOf(
+                EncryptionWorker.KEY_OPERATION to operation,
+                EncryptionWorker.KEY_FILE_URIS_FILE to urisFile.absolutePath,
+                EncryptionWorker.KEY_PASSWORD_FILE to tempPasswordFile.absolutePath,
+                EncryptionWorker.KEY_METHOD to method.name,
+                EncryptionWorker.KEY_DELETE_ORIGINAL to deleteOriginal,
+                EncryptionWorker.KEY_ENABLE_INTEGRITY to enableIntegrity,
+                EncryptionWorker.KEY_OUTPUT_DIRECTORY to outputDirectory?.toString(),
+                EncryptionWorker.KEY_KEYFILE_URI to keyfileUri?.toString()
             )
-            .addTag("batch_operation")
-            .build()
 
-        workManager.enqueueUniqueWork(
-            "batch_${System.currentTimeMillis()}",
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
-            workRequest
-        )
-        
-        return workRequest.id.toString()
+            val constraints = Constraints.Builder()
+                .setRequiresBatteryNotLow(true)
+                .build()
+
+            val workRequest = OneTimeWorkRequestBuilder<EncryptionWorker>()
+                .setInputData(inputData)
+                .setConstraints(constraints)
+                .addTag("batch_operation")
+                .addTag(operation)
+                .build()
+
+            workManager.enqueue(workRequest).result.get()
+            return workRequest.id.toString()
+        } catch (error: Exception) {
+            tempPasswordFile.delete()
+            urisFile?.delete()
+            throw error
+        }
     }
 
     fun getWorkInfoById(id: String): Flow<WorkInfo?> {
@@ -92,6 +87,10 @@ class BatchEncryptionManager @Inject constructor(
 
     fun cancelAll() {
         workManager.cancelAllWorkByTag("batch_operation")
+    }
+
+    fun cancel(id: String) {
+        workManager.cancelWorkById(java.util.UUID.fromString(id))
     }
 
     fun pruneWork() {

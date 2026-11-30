@@ -1,5 +1,6 @@
 package com.obfs.encrypt.security
 
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
@@ -244,12 +245,8 @@ class SecureKeyStore @Inject constructor() {
         } else {
             builder.setUserAuthenticationRequired(false)
         }
-        if (useStrongBox) {
-            try {
-                builder.setIsStrongBoxBacked(true)
-            } catch (_: Exception) {
-                // Old devices ignore StrongBox flag; TEE fallback handled by caller.
-            }
+        if (useStrongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            builder.setIsStrongBoxBacked(true)
         }
         val keyGenSpec = builder.build()
 

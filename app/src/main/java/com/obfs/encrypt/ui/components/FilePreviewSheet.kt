@@ -1,11 +1,11 @@
 package com.obfs.encrypt.ui.components
 
-import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,34 +16,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.SheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,7 +48,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.obfs.encrypt.ui.components.optimized.FileType
@@ -63,6 +56,8 @@ import com.obfs.encrypt.ui.components.optimized.getIconForFileType
 import com.obfs.encrypt.ui.components.optimized.getFileType
 import com.obfs.encrypt.viewmodel.FileItem
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -79,7 +74,7 @@ fun FilePreviewSheet(
 ) {
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = false
+        skipPartiallyExpanded = true
     )
 
     ModalBottomSheet(
@@ -92,6 +87,7 @@ fun FilePreviewSheet(
         Column(
             modifier = modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(bottom = 16.dp)
         ) {
             // File header
@@ -150,6 +146,7 @@ private fun FilePreviewHeader(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -168,14 +165,14 @@ private fun FilePreviewHeader(
                 )
             }
 
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = fileItem.name,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(200.dp)
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Text(
                     text = formatFileSize(fileItem.size),
@@ -197,7 +194,7 @@ private fun FilePreviewHeader(
 
 @Composable
 private fun ImagePreview(file: File) {
-    var scale by remember { mutableStateOf(1f) }
+    var scale by remember(file) { mutableStateOf(1f) }
 
     Box(
         modifier = Modifier
@@ -241,7 +238,7 @@ private fun ImagePreview(file: File) {
 
         if (scale > 1f) {
             Text(
-                text = "Tap to zoom out",
+                text = "Double-tap to zoom out",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
@@ -259,9 +256,9 @@ private fun ImagePreview(file: File) {
 
 @Composable
 private fun TextFilePreview(file: File) {
-    val context = LocalContext.current
-    val content = remember(file) {
-        try {
+    val content by produceState("Loading preview...", file) {
+        value = withContext(Dispatchers.IO) {
+          try {
             // Fixed CRIT-06: stream only the head instead of
             // file.readText().take(5000), which materialised the whole file
             // (OOM / disk-read DoS on large files).
@@ -279,6 +276,7 @@ private fun TextFilePreview(file: File) {
             }
         } catch (e: Exception) {
             "Unable to read file"
+          }
         }
     }
 

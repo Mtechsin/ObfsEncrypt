@@ -31,19 +31,19 @@ fun FilePickerLauncher(
     val singleFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) onResult(listOf(uri))
+        onResult(listOfNotNull(uri))
     }
 
     val multipleFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isNotEmpty()) onResult(uris)
+        onResult(uris)
     }
 
     val folderLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
-        if (uri != null) onResult(listOf(uri))
+        onResult(listOfNotNull(uri))
     }
 
     LaunchedEffect(pickType) {

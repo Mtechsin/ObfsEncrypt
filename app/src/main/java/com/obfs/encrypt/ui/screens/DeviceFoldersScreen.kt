@@ -130,36 +130,11 @@ fun DeviceFoldersScreen(
         }
     }
 
-    var showPasswordDialog by remember { mutableStateOf(false) }
-    var showMethodDialog by remember { mutableStateOf(false) }
-    var showOutputDialog by remember { mutableStateOf(false) }
     var selectedMethod by remember { mutableStateOf(EncryptionMethod.STANDARD) }
-    var pendingShowDialog by remember { mutableStateOf<String?>(null) }
-    var pendingShowPasswordFromMethod by remember { mutableStateOf(false) }
-    var selectedOutputUri by remember { mutableStateOf<Uri?>(null) }
+    var dialogStep by remember { mutableStateOf<EncryptionDialogStep?>(null) }
 
     val selectedItems by fileManagerViewModel.selectedItems.collectAsState()
 
-    // Handle dialog sequencing to avoid race conditions
-    LaunchedEffect(pendingShowDialog) {
-        pendingShowDialog?.let { dialog ->
-            kotlinx.coroutines.delay(100) // Delay to allow OutputLocationDialog to fully dismiss
-            when (dialog) {
-                "password" -> showPasswordDialog = true
-                "method" -> showMethodDialog = true
-            }
-            pendingShowDialog = null
-        }
-    }
-
-    // Handle transition from MethodDialog to PasswordDialog
-    LaunchedEffect(pendingShowPasswordFromMethod) {
-        if (pendingShowPasswordFromMethod) {
-            kotlinx.coroutines.delay(100) // Delay to allow EncryptionMethodDialog to fully dismiss
-            showPasswordDialog = true
-            pendingShowPasswordFromMethod = false
-        }
-    }
     val currentDirectory by fileManagerViewModel.currentDirectory.collectAsState()
     val filesAndFolders by fileManagerViewModel.filesAndFolders.collectAsState()
     val isLoading by fileManagerViewModel.isLoading.collectAsState()
@@ -168,55 +143,39 @@ fun DeviceFoldersScreen(
         selectedItems.isNotEmpty() && selectedItems.all { it.name.endsWith(".obfs", ignoreCase = true) }
     }
 
-    val folderPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        uri?.let {
-            context.contentResolver.takePersistableUriPermission(
-                it,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            )
-            selectedOutputUri = it
-        }
-    }
-
-    if (showOutputDialog) {
-        android.util.Log.d("DeviceFoldersScreen", "Attempting to render OutputLocationDialog from DeviceFoldersScreen")
+    if (dialogStep == EncryptionDialogStep.OUTPUT) {
         val currentOutputUri by viewModel.currentOutputUri.collectAsState()
 
         OutputLocationDialog(
             currentOutputUri = currentOutputUri,
-            selectedUri = selectedOutputUri,
-            onSelectCustomFolder = { folderPickerLauncher.launch(null) },
-            onClearCustomFolder = { selectedOutputUri = null },
-            onDismiss = { showOutputDialog = false },
-            onConfirm = {
-                viewModel.setCurrentOutputDirectory(selectedOutputUri)
-                showOutputDialog = false
-                pendingShowDialog = if (isDecryptionMode) "password" else "method"
+            onDismiss = { dialogStep = null },
+            onConfirm = { outputUri ->
+                viewModel.setCurrentOutputDirectory(outputUri)
+                dialogStep = if (isDecryptionMode) EncryptionDialogStep.PASSWORD else EncryptionDialogStep.METHOD
             }
         )
     }
 
-    if (showMethodDialog) {
+    if (dialogStep == EncryptionDialogStep.METHOD) {
         EncryptionMethodDialog(
-            onDismiss = { showMethodDialog = false },
+            initialMethod = selectedMethod,
+            onDismiss = { dialogStep = EncryptionDialogStep.OUTPUT },
             onConfirm = { method ->
                 selectedMethod = method
-                showMethodDialog = false
-                pendingShowPasswordFromMethod = true
+                dialogStep = EncryptionDialogStep.PASSWORD
             }
         )
     }
 
-    if (showPasswordDialog) {
+    if (dialogStep == EncryptionDialogStep.PASSWORD) {
         PasswordDialog(
             uris = emptyList(),
             isFolder = selectedItems.size == 1 && selectedItems.first().isDirectory,
-            onDismiss = { showPasswordDialog = false },
+            onDismiss = {
+                dialogStep = if (isDecryptionMode) EncryptionDialogStep.OUTPUT else EncryptionDialogStep.METHOD
+            },
             onConfirm = { password, deleteOriginal ->
-                showPasswordDialog = false
+                dialogStep = null
                 if (isDecryptionMode) {
                     viewModel.decryptDirectFiles(selectedItems.toList(), password, deleteOriginal)
                 } else {
@@ -375,7 +334,7 @@ fun DeviceFoldersScreen(
                                     Text("Cancel")
                                 }
                                 Button(
-                                    onClick = { showOutputDialog = true },
+                                    onClick = { dialogStep = EncryptionDialogStep.OUTPUT },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.primary
                                     ),

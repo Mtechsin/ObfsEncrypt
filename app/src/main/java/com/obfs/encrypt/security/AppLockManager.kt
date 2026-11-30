@@ -3,6 +3,7 @@ package com.obfs.encrypt.security
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -70,9 +71,10 @@ class AppLockManager @Inject constructor(
     val requirePassword: StateFlow<Boolean> = _requirePassword.asStateFlow()
 
     private var lockTimeoutMs = 0L
-    private var backgroundTime = 0L
+    private var backgroundTime: Long? = null
     private var isInBackground = true
     private var isInitialized = false
+    private val lockCheck = Runnable { checkAndLock() }
 
     /**
      * Initialize the app lock manager.
@@ -104,12 +106,14 @@ class AppLockManager @Inject constructor(
                 if (!enabled) {
                     _isLocked.value = false
                 }
+                scheduleBackgroundLock()
             }
         }
 
         scope.launch {
             settingsRepository.appLockTimeout.collect { timeout ->
                 lockTimeoutMs = timeout
+                scheduleBackgroundLock()
             }
         }
 
@@ -123,36 +127,31 @@ class AppLockManager @Inject constructor(
     override fun onStop(owner: LifecycleOwner) {
         super.onStop(owner)
         isInBackground = true
-        backgroundTime = System.currentTimeMillis()
-        
-        // Schedule lock check based on timeout
-        if (lockTimeoutMs > 0) {
-            mainHandler.postDelayed({
-                checkAndLock()
-            }, lockTimeoutMs)
-        } else {
-            // Lock immediately
-            _isLocked.value = true
-        }
+        backgroundTime = SystemClock.elapsedRealtime()
+        scheduleBackgroundLock()
     }
 
     override fun onStart(owner: LifecycleOwner) {
         super.onStart(owner)
-        
-        // Check if we should unlock based on timeout - do this BEFORE setting isInBackground = false
-        if (lockTimeoutMs > 0) {
-            val timeInBackground = System.currentTimeMillis() - backgroundTime
-            if (timeInBackground < lockTimeoutMs) {
-                // Still within timeout window, don't lock
-                isInBackground = false
-                return
-            }
+        mainHandler.removeCallbacks(lockCheck)
+        val stoppedAt = backgroundTime
+        if (stoppedAt == null || SystemClock.elapsedRealtime() - stoppedAt >= lockTimeoutMs) {
+            checkAndLock()
         }
-        
-        // Check lock status when coming to foreground
-        // Must check while isInBackground is still true
-        checkAndLock()
         isInBackground = false
+    }
+
+    private fun scheduleBackgroundLock() {
+        mainHandler.removeCallbacks(lockCheck)
+        val stoppedAt = backgroundTime ?: return
+        if (!isInBackground || !_isLockEnabled.value) return
+
+        val remaining = lockTimeoutMs - (SystemClock.elapsedRealtime() - stoppedAt)
+        if (remaining > 0) {
+            mainHandler.postDelayed(lockCheck, remaining)
+        } else {
+            checkAndLock()
+        }
     }
 
     /**
@@ -218,7 +217,6 @@ class AppLockManager @Inject constructor(
     fun setLockTimeout(timeout: Long) {
         scope.launch {
             settingsRepository.setAppLockTimeout(timeout)
-            lockTimeoutMs = timeout
         }
     }
 

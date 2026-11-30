@@ -1,11 +1,15 @@
 package com.obfs.encrypt.ui.screens
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,10 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
@@ -41,7 +43,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import com.obfs.encrypt.ui.components.AnimatedAppDialog
 import androidx.compose.ui.window.DialogProperties
 import com.obfs.encrypt.R
 import com.obfs.encrypt.crypto.EncryptionMethod
@@ -49,14 +51,15 @@ import com.obfs.encrypt.crypto.EncryptionMethod
 @Composable
 fun EncryptionMethodDialog(
     onDismiss: () -> Unit,
-    onConfirm: (EncryptionMethod) -> Unit
+    onConfirm: (EncryptionMethod) -> Unit,
+    initialMethod: EncryptionMethod = EncryptionMethod.STANDARD
 ) {
-    var selectedMethod by remember { mutableStateOf(EncryptionMethod.STANDARD) }
+    var selectedMethod by remember(initialMethod) { mutableStateOf(initialMethod) }
 
-    Dialog(
+    AnimatedAppDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
+    ) { close ->
         Card(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
@@ -67,7 +70,7 @@ fun EncryptionMethodDialog(
             )
         ) {
             Column(
-                modifier = Modifier.padding(20.dp)
+                modifier = Modifier.verticalScroll(rememberScrollState()).padding(20.dp)
             ) {
                 Text(
                     text = stringResource(R.string.encryption_method),
@@ -102,7 +105,7 @@ fun EncryptionMethodDialog(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Button(
-                        onClick = onDismiss,
+                        onClick = { close(onDismiss) },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
@@ -110,7 +113,10 @@ fun EncryptionMethodDialog(
                     }
 
                     Button(
-                        onClick = { onConfirm(selectedMethod) },
+                        onClick = {
+                            val method = selectedMethod
+                            close { onConfirm(method) }
+                        },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
