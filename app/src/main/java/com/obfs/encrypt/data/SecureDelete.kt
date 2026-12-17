@@ -6,6 +6,8 @@ import java.io.File
 import java.io.IOException
 import java.security.SecureRandom
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
@@ -19,6 +21,12 @@ import kotlinx.coroutines.withContext
  * (ciphertext without the key is unrecoverable) rather than deletion alone.
  */
 object SecureDelete {
+
+    internal suspend fun removeAfterSuccess(context: Context, source: DocumentFile, shred: Boolean) {
+        currentCoroutineContext().ensureActive()
+        val removed = if (shred) secureDelete(context, source) else source.delete()
+        if (!removed) throw IOException("Output saved, but the original could not be removed")
+    }
 
     suspend fun secureDelete(context: Context, documentFile: DocumentFile, passes: Int = 3): Boolean = withContext(Dispatchers.IO) {
         if (!documentFile.exists() || !documentFile.canWrite()) return@withContext false
@@ -38,9 +46,11 @@ object SecureDelete {
                     else -> SecureRandom().nextBytes(buffer)
                 }
 
-                contentResolver.openOutputStream(uri, "w")?.use { outStream ->
+                val output = contentResolver.openOutputStream(uri, "w") ?: return@withContext false
+                output.use { outStream ->
                     var written = 0L
                     while (written < length) {
+                        currentCoroutineContext().ensureActive()
                         val toWrite = minOf(bufferSize.toLong(), length - written).toInt()
                         outStream.write(buffer, 0, toWrite)
                         written += toWrite
@@ -57,12 +67,12 @@ object SecureDelete {
                     // Sync unavailable via this provider; overwrite still attempted.
                 }
             }
+            currentCoroutineContext().ensureActive()
             // Finally, actually delete the file structure
             return@withContext documentFile.delete()
         } catch (e: IOException) {
-            e.printStackTrace()
-            // Fallback to normal delete if overwrite fails
-            return@withContext documentFile.delete()
+            com.obfs.encrypt.diagnostics.AppLogger.w("SecureDelete", "Could not overwrite source", e)
+            return@withContext false
         }
     }
 }

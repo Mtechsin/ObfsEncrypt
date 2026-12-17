@@ -2,10 +2,8 @@ package com.obfs.encrypt.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateIntAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,7 +29,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Card
@@ -47,7 +44,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
+import com.obfs.encrypt.R
+import com.obfs.encrypt.ui.theme.Motion
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -92,33 +92,14 @@ fun QuickAccessSection(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Icon(
-                    imageVector = if (isExpanded) {
-                        Icons.Default.KeyboardArrowUp
-                    } else {
-                        Icons.Default.KeyboardArrowDown
-                    },
-                    contentDescription = if (isExpanded) "Collapse" else "Expand",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp)
-                )
+                FolderSectionChevron(isExpanded)
             }
         }
 
         AnimatedVisibility(
             visible = isExpanded,
-            enter = expandVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessLow
-                )
-            ) + fadeIn(),
-            exit = shrinkVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessLow
-                )
-            ) + fadeOut()
+            enter = expandVertically(tween(Motion.Standard)) + fadeIn(tween(Motion.Fast)),
+            exit = shrinkVertically(tween(Motion.Standard)) + fadeOut(tween(Motion.Fast))
         ) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
@@ -138,6 +119,21 @@ fun QuickAccessSection(
 }
 
 @Composable
+internal fun FolderSectionChevron(isExpanded: Boolean) {
+    val angle = animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = tween(Motion.Standard),
+        label = "folder_section_chevron"
+    )
+    Icon(
+        imageVector = Icons.Default.KeyboardArrowDown,
+        contentDescription = stringResource(if (isExpanded) R.string.collapse_section else R.string.expand_section),
+        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(24.dp).graphicsLayer { rotationZ = angle.value }
+    )
+}
+
+@Composable
 fun QuickAccessCard(
     item: QuickAccessItem,
     onClick: () -> Unit,
@@ -148,12 +144,9 @@ fun QuickAccessCard(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.95f else if (isSelected) 1.05f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.6f,
-            stiffness = 800f
-        ),
+    val scale = animateFloatAsState(
+        targetValue = if (isPressed) 0.96f else 1f,
+        animationSpec = Motion.SnappySpring,
         label = "scale"
     )
     
@@ -181,7 +174,10 @@ fun QuickAccessCard(
     Card(
         modifier = modifier
             .width(100.dp)
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

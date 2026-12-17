@@ -11,6 +11,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
@@ -40,9 +41,7 @@ class EncryptionHelperTest {
     @Before
     fun setup() {
         mockArgon2Kt = mockk(relaxed = true)
-        // Mock Argon2Kt to return a fixed hash to avoid native library calls
-        val mockResult = mockk<Argon2KtResult>(relaxed = true)
-        every { mockResult.rawHashAsByteArray() } returns ByteArray(32) { 0 }
+        // Exercise password and salt handling without the Android native Argon2 library.
         every { mockArgon2Kt.hash(
                 any<Argon2Mode>(),
                 any<ByteArray>(),
@@ -52,9 +51,70 @@ class EncryptionHelperTest {
                 any<Int>(),
                 any<Int>(),
                 any<com.lambdapioneer.argon2kt.Argon2Version>()
-        )} returns mockResult
+        )} answers {
+            val password = arg<ByteArray>(1)
+            val salt = arg<ByteArray>(2)
+            val hashLength = arg<Int>(6)
+            val hash = MessageDigest.getInstance("SHA-256").apply { update(salt) }
+                .digest(password).copyOf(hashLength)
+            mockk<Argon2KtResult> {
+                every { rawHashAsByteArray() } returns hash
+            }
+        }
         
         encryptionHelper = EncryptionHelper(mockArgon2Kt)
+    }
+
+    // Run on HotSpot with OBFESC_STREAM_BENCHMARK=1. Includes JVM worker overhead.
+    @Test
+    fun benchmarkStreamBuffers() = kotlinx.coroutines.runBlocking {
+        org.junit.Assume.assumeTrue(System.getenv("OBFESC_STREAM_BENCHMARK") == "1")
+        val bean = java.lang.management.ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+        fun allocated() = bean.getThreadAllocatedBytes(bean.allThreadIds).sum()
+        val source = ByteArray(16 * 1024 * 1024 + 37) { it.toByte() }
+        val encoded = object : ByteArrayOutputStream(source.size + 4096) {
+            fun input() = ByteArrayInputStream(buf, 0, count)
+        }
+        val decoded = ByteArrayOutputStream(source.size)
+        val password = "benchmark".toCharArray()
+        val allocations = mutableListOf<Long>()
+        val durations = mutableListOf<Long>()
+        repeat(8) {
+            encoded.reset()
+            decoded.reset()
+            val start = allocated()
+            durations += kotlin.system.measureNanoTime {
+                encryptionHelper.encrypt(source.inputStream(), encoded, password,
+                    progressCallback = { _, _, _ -> }, enableIntegrityCheck = true)
+                check(encryptionHelper.decrypt(encoded.input(), decoded, password,
+                    progressCallback = { _, _, _ -> }).success)
+            }
+            allocations += allocated() - start
+            check(decoded.toByteArray().contentEquals(source))
+        }
+        println("Stream median MiB=${allocations.drop(3).sorted()[2] / 1048576.0} ms=${durations.drop(3).sorted()[2] / 1e6}")
+    }
+
+    @Test
+    fun shortReadsAndInaccurateSizesPreserveChunkBoundaries() = runTest {
+        val password = "size-test".toCharArray()
+        val source = ByteArray(1024 * 1024 + 13) { (it * 31).toByte() }
+        for (hint in listOf(0L, 7L, Long.MAX_VALUE)) {
+            val input = object : ByteArrayInputStream(source) {
+                override fun read(b: ByteArray, off: Int, len: Int) =
+                    super.read(b, off, minOf(len, 333))
+            }
+            val encoded = ByteArrayOutputStream()
+            encryptionHelper.encrypt(input, encoded, password, totalSize = hint,
+                progressCallback = { _, _, _ -> }, enableIntegrityCheck = true)
+            // v4 header with HMAC, two length-prefixed GCM chunks and integrity footer.
+            assertThat(encoded.size()).isEqualTo(69 + source.size + 2 * (4 + 16) + 64)
+            val decoded = ByteArrayOutputStream()
+            val result = encryptionHelper.decrypt(encoded.toByteArray().inputStream(), decoded,
+                password, progressCallback = { _, _, _ -> })
+            assertThat(result.success).isTrue()
+            assertThat(decoded.toByteArray().contentEquals(source)).isTrue()
+        }
     }
 
     @Test
@@ -151,7 +211,7 @@ class EncryptionHelperTest {
         val decryptedStream = ByteArrayOutputStream()
         val encryptedInputStream = ByteArrayInputStream(outputStream.toByteArray())
         
-        assertThrows<javax.crypto.AEADBadTagException> {
+        assertThrows<SecurityException> {
             encryptionHelper.decrypt(
                 inputStream = encryptedInputStream,
                 outputStream = decryptedStream,
@@ -482,7 +542,7 @@ class EncryptionHelperTest {
         val encryptedInputStream = ByteArrayInputStream(corruptedData)
 
         // Should throw exception when decrypting corrupted chunk
-        assertThrows<javax.crypto.AEADBadTagException> {
+        assertThrows<SecurityException> {
             encryptionHelper.decrypt(
                 inputStream = encryptedInputStream,
                 outputStream = decryptedStream,
@@ -515,7 +575,7 @@ class EncryptionHelperTest {
         val decryptedStream = ByteArrayOutputStream()
         val encryptedInputStream = ByteArrayInputStream(outputStream.toByteArray())
 
-        assertThrows<javax.crypto.AEADBadTagException> {
+        assertThrows<SecurityException> {
             encryptionHelper.decrypt(
                 inputStream = encryptedInputStream,
                 outputStream = decryptedStream,

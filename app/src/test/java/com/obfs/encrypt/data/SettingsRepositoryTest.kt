@@ -1,15 +1,13 @@
 package com.obfs.encrypt.data
 
-import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
-import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.preferencesOf
+import kotlinx.coroutines.flow.toList
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -29,26 +27,39 @@ import org.junit.Test
  */
 class SettingsRepositoryTest {
 
-    private lateinit var context: Context
     private lateinit var dataStore: DataStore<Preferences>
     private lateinit var repository: SettingsRepository
 
     @Before
     fun setup() {
-        context = mockk(relaxed = true)
         dataStore = mockk(relaxed = true)
-        
-        // Mock context.dataStore property
-        every { context.dataStore } returns dataStore
     }
 
     // region: Secure Delete Tests
 
     @Test
+    fun lockSnapshotIgnoresUnrelatedWritesAndUpdatesTogether() = runTest {
+        every { dataStore.data } returns flowOf(
+            emptyPreferences(),
+            preferencesOf(SettingsRepository.LANGUAGE_KEY to "ar"),
+            preferencesOf(
+                SettingsRepository.APP_LOCK_ENABLED_KEY to true,
+                SettingsRepository.APP_LOCK_TIMEOUT_KEY to 5000L,
+                SettingsRepository.APP_LOCK_REQUIRE_PASSWORD_KEY to false
+            )
+        )
+        val snapshots = SettingsRepository(dataStore).lockSettings.toList()
+        assertEquals(listOf(
+            SettingsRepository.LockSettings(false, 0L, true),
+            SettingsRepository.LockSettings(true, 5000L, false)
+        ), snapshots)
+    }
+
+    @Test
     fun secureDeleteOriginals_defaultValue_isTrue() = runTest {
         every { dataStore.data } returns flowOf(emptyPreferences())
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.secureDeleteOriginals.first()
         assertTrue(result)
@@ -60,7 +71,7 @@ class SettingsRepositoryTest {
         every { prefs[SettingsRepository.SECURE_DELETE_KEY] } returns false
         every { dataStore.data } returns flowOf(prefs)
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.secureDeleteOriginals.first()
         assertFalse(result)
@@ -74,7 +85,7 @@ class SettingsRepositoryTest {
     fun outputDirectoryUri_defaultValue_isNull() = runTest {
         every { dataStore.data } returns flowOf(emptyPreferences())
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.outputDirectoryUri.first()
         assertNull(result)
@@ -87,7 +98,7 @@ class SettingsRepositoryTest {
         every { prefs[SettingsRepository.OUTPUT_DIRECTORY_URI_KEY] } returns testUri
         every { dataStore.data } returns flowOf(prefs)
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.outputDirectoryUri.first()
         assertEquals(testUri, result)
@@ -101,7 +112,7 @@ class SettingsRepositoryTest {
     fun themeMode_defaultValue_isSystem() = runTest {
         every { dataStore.data } returns flowOf(emptyPreferences())
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.themeMode.first()
         assertEquals(com.obfs.encrypt.ui.theme.ThemeMode.SYSTEM, result)
@@ -113,7 +124,7 @@ class SettingsRepositoryTest {
         every { prefs[SettingsRepository.THEME_MODE_KEY] } returns "LIGHT"
         every { dataStore.data } returns flowOf(prefs)
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.themeMode.first()
         assertEquals(com.obfs.encrypt.ui.theme.ThemeMode.LIGHT, result)
@@ -125,7 +136,7 @@ class SettingsRepositoryTest {
         every { prefs[SettingsRepository.THEME_MODE_KEY] } returns "DARK"
         every { dataStore.data } returns flowOf(prefs)
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.themeMode.first()
         assertEquals(com.obfs.encrypt.ui.theme.ThemeMode.DARK, result)
@@ -137,7 +148,7 @@ class SettingsRepositoryTest {
         every { prefs[SettingsRepository.THEME_MODE_KEY] } returns "INVALID"
         every { dataStore.data } returns flowOf(prefs)
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.themeMode.first()
         assertEquals(com.obfs.encrypt.ui.theme.ThemeMode.SYSTEM, result)
@@ -151,7 +162,7 @@ class SettingsRepositoryTest {
     fun dynamicColor_defaultValue_isFalse() = runTest {
         every { dataStore.data } returns flowOf(emptyPreferences())
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.dynamicColor.first()
         assertFalse(result)
@@ -163,7 +174,7 @@ class SettingsRepositoryTest {
         every { prefs[SettingsRepository.DYNAMIC_COLOR_KEY] } returns true
         every { dataStore.data } returns flowOf(prefs)
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.dynamicColor.first()
         assertTrue(result)
@@ -177,7 +188,7 @@ class SettingsRepositoryTest {
     fun quickAccessExpanded_defaultValue_isTrue() = runTest {
         every { dataStore.data } returns flowOf(emptyPreferences())
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.quickAccessExpanded.first()
         assertTrue(result)
@@ -189,7 +200,7 @@ class SettingsRepositoryTest {
         every { prefs[SettingsRepository.QUICK_ACCESS_EXPANDED_KEY] } returns false
         every { dataStore.data } returns flowOf(prefs)
 
-        repository = SettingsRepository(context)
+        repository = SettingsRepository(dataStore)
 
         val result = repository.quickAccessExpanded.first()
         assertFalse(result)
@@ -225,8 +236,4 @@ class SettingsRepositoryTest {
 
     // endregion
 
-    // Helper function to create empty preferences
-    private fun emptyPreferences(): Preferences {
-        return emptyPreferences()
-    }
 }

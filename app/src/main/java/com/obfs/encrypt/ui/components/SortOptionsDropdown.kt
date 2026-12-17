@@ -1,11 +1,12 @@
 package com.obfs.encrypt.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.DropdownMenu
@@ -20,7 +21,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import com.obfs.encrypt.ui.theme.Motion
 import com.obfs.encrypt.viewmodel.SortOption
 
 @Composable
@@ -34,7 +37,8 @@ fun SortOptionsDropdown(
     var expanded by remember { mutableStateOf(false) }
 
     androidx.compose.material3.IconButton(
-        onClick = { expanded = true }
+        onClick = { expanded = true },
+        modifier = modifier
     ) {
         Icon(
             imageVector = Icons.Default.Sort,
@@ -55,11 +59,16 @@ fun SortOptionsDropdown(
                         Text(text = option.name.replaceFirstChar { it.uppercase() })
                         if (option == currentSortOrder) {
                             Spacer(modifier = Modifier.width(8.dp))
+                            val rotation = animateFloatAsState(
+                                targetValue = if (currentSortAscending) 180f else 0f,
+                                animationSpec = tween(Motion.Fast),
+                                label = "file_sort_direction"
+                            )
                             Icon(
-                                imageVector = if (currentSortAscending) Icons.Default.ArrowUpward else Icons.Default.ArrowDownward,
+                                imageVector = Icons.Default.ArrowDownward,
                                 contentDescription = if (currentSortAscending) "Ascending" else "Descending",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.graphicsLayer { rotationZ = rotation.value }
                             )
                         }
                     }
@@ -69,8 +78,8 @@ fun SortOptionsDropdown(
                         onSortAscendingToggle()
                     } else {
                         onSortOrderChange(option)
+                        expanded = false
                     }
-                    expanded = false
                 },
                 trailingIcon = {
                     if (option == currentSortOrder) {

@@ -2,251 +2,276 @@ package com.obfs.encrypt.data
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
+import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
 import com.obfs.encrypt.crypto.DecryptionResult
 import com.obfs.encrypt.crypto.EncryptionHelper
 import com.obfs.encrypt.crypto.EncryptionMethod
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * High-level manager for file encryption/decryption operations.
- * Consolidates boilerplate for URI handling, stream management, and output file creation.
- */
 @Singleton
 class FileEncryptionManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val encryptionHelper: EncryptionHelper,
     private val appDirectoryManager: AppDirectoryManager
 ) {
-
-    /**
-     * Encrypt a file from a Uri to an output Uri.
-     *
-     * Staged via a cache-dir temp file so a crash/cancel never leaves a
-     * truncated ciphertext at the final URI.
-     */
     suspend fun encryptUri(
         sourceUri: Uri,
-        outputUri: Uri,
+        customOutputDirUri: Uri?,
         password: CharArray,
         method: EncryptionMethod = EncryptionMethod.STANDARD,
-        enableIntegrityCheck: Boolean = false,
+        enableIntegrityCheck: Boolean = true,
         keyfileBytes: ByteArray? = null,
         isPaused: StateFlow<Boolean> = MutableStateFlow(false),
         progressCallback: suspend (current: Long, total: Long, startTime: Long) -> Unit
     ) {
-        val cr = context.contentResolver
-        val sourceFile = DocumentFile.fromSingleUri(context, sourceUri)
-            ?: throw IllegalArgumentException("Could not read source file")
-        val fileSize = sourceFile.length()
-
-        val tmp = File.createTempFile("obfs_enc_", ".tmp", context.cacheDir)
-        try {
-            cr.openInputStream(sourceUri)?.use { inputStream ->
-                tmp.outputStream().use { tmpOut ->
-                    encryptionHelper.encrypt(
-                        inputStream = inputStream,
-                        outputStream = tmpOut,
-                        password = password,
-                        method = method,
-                        progressCallback = progressCallback,
-                        totalSize = fileSize,
-                        keyfileBytes = keyfileBytes,
-                        enableIntegrityCheck = enableIntegrityCheck,
-                        isPaused = isPaused
-                    )
-                }
-            } ?: throw IllegalStateException("Could not open input stream")
-            // Commit staged ciphertext to the final URI only after success.
-            cr.openOutputStream(outputUri, "w")?.use { finalOut ->
-                tmp.inputStream().use { tmpIn -> tmpIn.copyTo(finalOut) }
-                finalOut.flush()
-            } ?: throw IllegalStateException("Could not open output stream")
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            try { tmp.delete() } catch (_: Exception) {}
-            deleteUriQuietly(outputUri)
-            throw e
-        } catch (e: Exception) {
-            try { tmp.delete() } catch (_: Exception) {}
-            deleteUriQuietly(outputUri)
-            throw e
-        } finally {
-            try { tmp.delete() } catch (_: Exception) {}
+        stageOutput(sourceUri, customOutputDirUri, encrypt = true, isPaused, shouldPublish = { true }) { input, output, size ->
+            encryptionHelper.encrypt(
+                inputStream = input,
+                outputStream = output,
+                password = password,
+                method = method,
+                progressCallback = progressCallback,
+                totalSize = size,
+                keyfileBytes = keyfileBytes,
+                enableIntegrityCheck = enableIntegrityCheck,
+                isPaused = isPaused
+            )
         }
     }
 
-    /**
-     * Decrypt a file from a Uri to an output Uri.
-     *
-     * Fixed CRIT-04: previously streamed plaintext straight into the final
-     * URI with no staging and no cleanup, leaving partial plaintext behind
-     * on failure/cancel. Now decrypts into a cache-dir temp file first and
-     * commits to the final URI only when decryption (and integrity, when
-     * present) succeeds. Temp + partial outputs are deleted on any failure
-     * or coroutine cancellation.
-     */
     suspend fun decryptUri(
         sourceUri: Uri,
-        outputUri: Uri,
+        customOutputDirUri: Uri?,
         password: CharArray,
         verifyIntegrity: Boolean = true,
         keyfileBytes: ByteArray? = null,
         isPaused: StateFlow<Boolean> = MutableStateFlow(false),
         progressCallback: suspend (current: Long, total: Long, startTime: Long) -> Unit
-    ): DecryptionResult {
-        val cr = context.contentResolver
-        val sourceFile = DocumentFile.fromSingleUri(context, sourceUri)
-            ?: throw IllegalArgumentException("Could not read source file")
-        val fileSize = sourceFile.length()
-
-        val tmp = File.createTempFile("obfs_dec_", ".tmp", context.cacheDir)
-        try {
-            val result = cr.openInputStream(sourceUri)?.use { inputStream ->
-                tmp.outputStream().use { tmpOut ->
-                    encryptionHelper.decrypt(
-                        inputStream = inputStream,
-                        outputStream = tmpOut,
-                        password = password,
-                        method = EncryptionMethod.STANDARD,
-                        progressCallback = progressCallback,
-                        totalSize = fileSize,
-                        keyfileBytes = keyfileBytes,
-                        verifyIntegrity = verifyIntegrity,
-                        isPaused = isPaused
-                    )
-                }
-            } ?: throw IllegalStateException("Could not open input stream")
-
-            // Only commit plaintext when integrity (if any) verifies.
-            val integrityOk = result.integrityResult?.isValid ?: true
-            if (result.success && integrityOk) {
-                cr.openOutputStream(outputUri, "w")?.use { finalOut ->
-                    tmp.inputStream().use { tmpIn -> tmpIn.copyTo(finalOut) }
-                    finalOut.flush()
-                } ?: throw IllegalStateException("Could not open output stream")
-            } else {
-                // Do not leave an empty/partial file at the destination.
-                deleteUriQuietly(outputUri)
+    ): DecryptionResult =
+        stageOutput(
+            sourceUri, customOutputDirUri, encrypt = false, isPaused,
+            shouldPublish = { result: DecryptionResult ->
+                result.success && result.integrityResult?.isValid != false
             }
-            return result
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            deleteUriQuietly(outputUri)
-            throw e
-        } catch (e: Exception) {
-            deleteUriQuietly(outputUri)
-            throw e
-        } finally {
-            try { tmp.delete() } catch (_: Exception) {}
+        ) { input, output, size ->
+            encryptionHelper.decrypt(
+                inputStream = input,
+                outputStream = output,
+                password = password,
+                progressCallback = progressCallback,
+                totalSize = size,
+                keyfileBytes = keyfileBytes,
+                verifyIntegrity = verifyIntegrity,
+                isPaused = isPaused
+            )
         }
-    }
 
-    private fun deleteUriQuietly(uri: Uri) {
+    private suspend fun <T> stageOutput(
+        sourceUri: Uri,
+        customOutputDirUri: Uri?,
+        encrypt: Boolean,
+        isPaused: StateFlow<Boolean>,
+        shouldPublish: (T) -> Boolean,
+        transform: suspend (InputStream, OutputStream, Long) -> T
+    ): T = withContext(Dispatchers.IO) {
+        val source = sourceDocument(sourceUri)
+        val resolver = context.contentResolver
+        val staged = File.createTempFile("obfs_", ".tmp", context.cacheDir)
         try {
-            DocumentFile.fromSingleUri(context, uri)?.delete()
-        } catch (_: Exception) {
-            try { context.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+            val result = (resolver.openInputStream(sourceUri)
+                ?: throw IllegalStateException("Could not open the source file")).use { input ->
+                staged.outputStream().use { output -> transform(input, output, source.length()) }
+            }
+            if (shouldPublish(result)) {
+                currentCoroutineContext().ensureActive()
+                val destination = destinationLock.withLock { reserveDestination(source, customOutputDirUri, encrypt) }
+                try {
+                    val output = resolver.openOutputStream(destination, "w")
+                        ?: throw IllegalStateException("Could not open the output file")
+                    output.use { finalOutput ->
+                        staged.inputStream().use { input ->
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            try {
+                                while (true) {
+                                    while (isPaused.value) delay(200)
+                                    currentCoroutineContext().ensureActive()
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    finalOutput.write(buffer, 0, count)
+                                }
+                            } finally {
+                                buffer.fill(0)
+                            }
+                        }
+                    }
+                    currentCoroutineContext().ensureActive()
+                } catch (error: Exception) {
+                    if (!removeOutput(destination)) {
+                        error.addSuppressed(java.io.IOException("Could not remove the unfinished output"))
+                    }
+                    throw error
+                }
+            }
+            result
+        } finally {
+            staged.delete()
         }
     }
 
-    /**
-     * Create an appropriate output file for encryption/decryption.
-     */
-    fun createOutputFile(
-        inputUri: Uri, 
-        encrypt: Boolean, 
-        customOutputDirUri: Uri? = null
-    ): Uri {
-        val cr = context.contentResolver
-        val sourceFile = DocumentFile.fromSingleUri(context, inputUri)
-            ?: throw IllegalArgumentException("Could not access source file")
-        
-        val outputName = if (encrypt) {
-            "${sourceFile.name}.obfs"
+    internal fun sourceDocument(uri: Uri): DocumentFile =
+        if (uri.scheme == "file") {
+            DocumentFile.fromFile(File(requireNotNull(uri.path) { "Missing file path" }))
         } else {
-            sourceFile.name?.removeSuffix(".obfs") ?: "decrypted_${System.currentTimeMillis()}"
+            DocumentFile.fromSingleUri(context, uri)
+                ?: throw IllegalArgumentException("Could not read the source file")
         }
 
-        val mimeType = if (encrypt) "application/octet-stream" else "*/*"
+    private fun removeOutput(uri: Uri): Boolean = runCatching {
+        if (uri.scheme == "file") {
+            val file = File(requireNotNull(uri.path))
+            file.delete() || !file.exists()
+        } else {
+            DocumentsContract.deleteDocument(context.contentResolver, uri)
+        }
+    }.getOrDefault(false)
 
-        // Priority 1: Custom Output Directory (SAF)
-        if (customOutputDirUri != null) {
-            val dir = DocumentFile.fromTreeUri(context, customOutputDirUri)
-                ?: throw IllegalStateException("Output directory not found or not writable")
-            val target = createUniqueFile(dir, outputName, mimeType)
-            return target.uri
+    private val destinationLock = Mutex()
+
+    private suspend fun reserveDestination(source: DocumentFile, outputDirectory: Uri?, encrypt: Boolean): Uri {
+        val sourceName = source.name.orEmpty().ifBlank { "file_${System.currentTimeMillis()}" }
+        val outputName = if (encrypt) {
+            "$sourceName.obfs"
+        } else {
+            sourceName.dropLast(if (sourceName.endsWith(".obfs", ignoreCase = true)) 5 else 0)
+                .ifBlank { "decrypted_${System.currentTimeMillis()}" }
+        }
+        val name = sanitizeFileName(outputName)
+        val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val mimeType = if (encrypt) "application/octet-stream" else
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+
+        if (outputDirectory != null) {
+            val folder = DocumentFile.fromTreeUri(context, outputDirectory)
+                ?: throw IllegalStateException("Output directory could not be opened")
+            check(folder.isDirectory && folder.canWrite()) { "Output directory is not writable" }
+            return reserveDocument(folder, name, mimeType).uri
         }
 
-        // Priority 2: Same directory as source (if writable SAF)
-        val parent = sourceFile.parentFile
-        if (parent != null && parent.canWrite()) {
-            val target = createUniqueFile(parent, outputName, mimeType)
-            return target.uri
+        if (source.uri.scheme == "file") {
+            val parent = File(requireNotNull(source.uri.path)).parentFile
+            if (parent != null && parent.canWrite()) return Uri.fromFile(reserveFile(parent, name))
+        } else {
+            val parent = source.parentFile
+            if (parent != null && parent.canWrite()) return reserveDocument(parent, name, mimeType).uri
         }
 
-        // Priority 3: Default App Directory
-        val fallbackDir = appDirectoryManager.getOutputDirectory()
+        val fallbackDirectory = appDirectoryManager.getOutputDirectory()
             ?: throw IllegalStateException("Could not access default output directory")
-        val fallbackDocFile = DocumentFile.fromFile(fallbackDir)
-        // Note: DocumentFile.fromFile might not be fully functional for creation in some contexts,
-        // but for public Documents/ObfsEncrypt it should work or we use raw File API.
-        
-        val uniqueFile = uniqueFileRaw(fallbackDir, outputName)
-        return Uri.fromFile(uniqueFile)
+        return Uri.fromFile(reserveFile(fallbackDirectory, name))
     }
 
-    private fun createUniqueFile(parent: DocumentFile, name: String, mimeType: String): DocumentFile {
-        var finalName = sanitizeFileName(name)
-        var counter = 1
-        while (parent.findFile(finalName) != null) {
-            val base = if (finalName.contains(".")) finalName.substringBeforeLast(".") else finalName
-            val ext = if (finalName.contains(".")) ".${finalName.substringAfterLast(".")}" else ""
-            finalName = "$base ($counter)$ext"
-            counter++
+    private suspend fun reserveDocument(parent: DocumentFile, name: String, mimeType: String): DocumentFile {
+        val names = HashSet<String>()
+        forEachChild(parent.uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME)) { row, columns ->
+            row.getString(columns[0])?.let(names::add)
         }
-        return parent.createFile(mimeType, finalName) 
+        val availableName = candidateNames(name).first { it !in names }
+        return parent.createFile(mimeType, availableName)
             ?: throw IllegalStateException("Failed to create output file")
     }
 
-    /**
-     * Strip path separators and parent refs so a crafted DocumentFile.name
-     * like "../../evil" can never escape the destination directory.
-     */
-    internal fun sanitizeFileName(name: String): String {
-        var clean = name.substringAfterLast('/').substringAfterLast('\\')
-        clean = clean.replace("..", "_")
-        clean = clean.filter { it.code >= 0x20 && it != '/' && it != '\\' && it.code != 0 }
-        if (clean.isBlank()) clean = "file_${System.currentTimeMillis()}"
-        // Cap length to avoid filesystem limits (255 bytes).
-        if (clean.length > 200) {
-            val ext = clean.substringAfterLast('.', "")
-            val base = clean.substringBeforeLast('.', clean)
-            clean = if (ext.isNotEmpty() && ext.length < 20) {
-                base.take(200 - ext.length - 1) + "." + ext
-            } else {
-                clean.take(200)
+    internal suspend fun listTreeFiles(root: Uri): List<Uri> {
+        val folders = ArrayDeque<Uri>()
+        val visited = hashSetOf(root)
+        val files = linkedSetOf<Uri>()
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_MIME_TYPE
+        )
+        folders.add(root)
+        while (folders.isNotEmpty()) {
+            val directory = folders.removeFirst()
+            forEachChild(directory, projection) { row, columns ->
+                val child = DocumentsContract.buildDocumentUriUsingTree(directory, row.getString(columns[0]))
+                if (row.getString(columns[1]) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    if (visited.add(child)) folders.add(child)
+                } else {
+                    files.add(child)
+                }
             }
         }
-        return clean
+        return files.toList()
     }
 
-    private fun uniqueFileRaw(dir: File, name: String): File {
-        val safeName = sanitizeFileName(name)
-        var f = File(dir, safeName)
-        if (!f.exists()) return f
-        val base = safeName.substringBeforeLast(".")
-        val ext = if (safeName.contains(".")) ".${safeName.substringAfterLast(".")}" else ""
-        var counter = 1
-        while (f.exists()) {
-            f = File(dir, "$base ($counter)$ext")
-            counter++
+    // Read child metadata together, avoiding one provider call per DocumentFile property.
+    private suspend fun forEachChild(directory: Uri, projection: Array<String>, visit: (android.database.Cursor, IntArray) -> Unit) {
+        val job = currentCoroutineContext()
+        job.ensureActive()
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(
+            directory, DocumentsContract.getDocumentId(directory)
+        )
+        val cursor = context.contentResolver.query(children, projection, null, null, null)
+            ?: throw java.io.IOException("Could not list folder")
+        cursor.use {
+            val columns = IntArray(projection.size) { index -> cursor.getColumnIndexOrThrow(projection[index]) }
+            while (it.moveToNext()) {
+                job.ensureActive()
+                visit(it, columns)
+            }
         }
-        return f
+    }
+
+    private fun reserveFile(parent: File, name: String): File =
+        candidateNames(name).map { File(parent, it) }.first { it.createNewFile() }
+
+    private fun candidateNames(name: String): Sequence<String> = sequence {
+        yield(name)
+        val extensionStart = name.lastIndexOf('.')
+        val base = if (extensionStart > 0) name.substring(0, extensionStart) else name
+        val extension = if (extensionStart > 0) name.substring(extensionStart) else ""
+        var suffix = 1
+        while (true) {
+            yield("$base ($suffix)$extension")
+            suffix++
+        }
+    }
+
+    internal fun sanitizeFileName(name: String): String {
+        val clean = name.substringAfterLast('/').substringAfterLast('\\')
+            .filter { it.code >= 0x20 }
+            .takeUnless { it.isBlank() || it == "." || it == ".." }
+            ?: return "file_${System.currentTimeMillis()}"
+        if (clean.toByteArray().size <= 200) return clean
+
+        val extensionStart = clean.lastIndexOf('.')
+        val suffix = if (extensionStart > 0) clean.substring(extensionStart)
+            .takeIf { it.toByteArray().size <= 24 }.orEmpty() else ""
+        val base = clean.removeSuffix(suffix)
+        var end = 0
+        var length = suffix.toByteArray().size
+        while (end < base.length) {
+            val next = base.offsetByCodePoints(end, 1)
+            length += base.substring(end, next).toByteArray().size
+            if (length > 200) break
+            end = next
+        }
+        return base.substring(0, end) + suffix
     }
 }

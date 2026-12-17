@@ -2,9 +2,9 @@ package com.obfs.encrypt.ui.components
 
 import android.os.Environment
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import com.obfs.encrypt.ui.theme.Motion
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,8 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -122,34 +120,15 @@ fun RecentFoldersSection(
                             )
                         }
                     }
-                    Icon(
-                        imageVector = if (isExpanded) {
-                            Icons.Default.KeyboardArrowUp
-                        } else {
-                            Icons.Default.KeyboardArrowDown
-                        },
-                        contentDescription = if (isExpanded) "Collapse" else "Expand",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(24.dp)
-                    )
+                    FolderSectionChevron(isExpanded)
                 }
             }
         }
 
         AnimatedVisibility(
             visible = isExpanded,
-            enter = expandVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessLow
-                )
-            ) + fadeIn(),
-            exit = shrinkVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                    stiffness = Spring.StiffnessLow
-                )
-            ) + fadeOut()
+            enter = expandVertically(tween(Motion.Standard)) + fadeIn(tween(Motion.Fast)),
+            exit = shrinkVertically(tween(Motion.Standard)) + fadeOut(tween(Motion.Fast))
         ) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
@@ -212,7 +191,7 @@ private fun RecentFolderChip(
 
     val backgroundColor by animateFloatAsState(
         targetValue = 0.3f,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = tween(Motion.Fast),
         label = "backgroundColor"
     )
 

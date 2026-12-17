@@ -11,6 +11,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.runtime.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.obfs.encrypt.ui.theme.Motion
 
 /** Keep the dialog mounted until its exit has finished, including confirmation. */
 @Composable
@@ -33,11 +34,11 @@ fun AnimatedAppDialog(
     Dialog(onDismissRequest = { close(onDismissRequest) }, properties = properties) {
         AnimatedVisibility(
             visibleState = visibility,
-            enter = fadeIn(tween(180)) + scaleIn(
-                initialScale = 0.96f, animationSpec = tween(220, easing = FastOutSlowInEasing)
+            enter = fadeIn(tween(Motion.Fast)) + scaleIn(
+                initialScale = 0.98f, animationSpec = tween(Motion.Standard, easing = FastOutSlowInEasing)
             ),
-            exit = fadeOut(tween(140)) + scaleOut(
-                targetScale = 0.98f, animationSpec = tween(160, easing = FastOutSlowInEasing)
+            exit = fadeOut(tween(Motion.Fast)) + scaleOut(
+                targetScale = 0.99f, animationSpec = tween(Motion.Fast, easing = FastOutSlowInEasing)
             )
         ) {
             content(close)

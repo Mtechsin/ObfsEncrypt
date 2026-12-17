@@ -133,8 +133,8 @@ fun OnboardingTutorialScreen(
             ) {
                 AnimatedVisibility(
                     visible = !isLastPage,
-                    enter = fadeIn(tween(150)),
-                    exit = fadeOut(tween(100))
+                    enter = fadeIn(tween(Motion.Fast)),
+                    exit = fadeOut(tween(Motion.Fast))
                 ) {
                     TextButton(onClick = ::complete, enabled = !completed) {
                         Text(stringResource(R.string.skip))
@@ -160,7 +160,7 @@ fun OnboardingTutorialScreen(
                 repeat(pages.size) { index ->
                     val width by animateDpAsState(
                         targetValue = if (pagerState.settledPage == index) 24.dp else 8.dp,
-                        animationSpec = tween(180),
+                        animationSpec = tween(Motion.Standard),
                         label = "indicator_width"
                     )
                     Box(

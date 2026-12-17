@@ -15,6 +15,8 @@ import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -36,7 +38,6 @@ class EncryptionHistoryRepository @Inject constructor(
     }
 
     private val gson = Gson()
-    private val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
 
     /**
      * Flow of encryption history items.
@@ -45,11 +46,11 @@ class EncryptionHistoryRepository @Inject constructor(
         val json = preferences[HISTORY_KEY] ?: return@map emptyList()
         try {
             val items = gson.fromJson(json, Array<EncryptionHistoryItem>::class.java)
-            items.toList()
+            items.asList()
         } catch (e: Exception) {
             emptyList()
         }
-    }
+    }.flowOn(Dispatchers.Default)
 
     /**
      * Add a new encryption/decryption operation to history.
@@ -76,6 +77,14 @@ class EncryptionHistoryRepository @Inject constructor(
             }
 
             preferences[HISTORY_KEY] = gson.toJson(currentList)
+        }
+    }
+
+    internal suspend fun recordOperation(item: EncryptionHistoryItem) {
+        try {
+            addHistoryItem(item)
+        } catch (error: java.io.IOException) {
+            com.obfs.encrypt.diagnostics.AppLogger.w("EncryptionHistory", "Could not save operation history", error)
         }
     }
 

@@ -33,7 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,7 +60,7 @@ fun EncryptTab(
     onNavigateToHistory: () -> Unit
 ) {
     var pickType by remember { mutableStateOf(PickType.NONE) }
-    val encryptionHistory by viewModel.encryptionHistory.collectAsState()
+    val encryptionHistory by viewModel.encryptionHistory.collectAsStateWithLifecycle()
     val encryptedCount = encryptionHistory.size
 
     EncryptionFlowHandler(

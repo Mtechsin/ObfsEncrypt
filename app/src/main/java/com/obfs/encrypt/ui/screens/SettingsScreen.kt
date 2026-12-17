@@ -55,7 +55,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,15 +106,15 @@ fun SettingsScreen(
     val context = LocalContext.current
     val activity = context as androidx.appcompat.app.AppCompatActivity
     val scope = rememberCoroutineScope()
-    val shredOriginals by viewModel.secureDeleteOriginals.collectAsState()
-    val outputUri by viewModel.currentOutputUri.collectAsState()
-    val currentThemeMode by viewModel.themeMode.collectAsState()
-    val currentAppTheme by viewModel.appTheme.collectAsState()
-    val dynamicColor by viewModel.dynamicColor.collectAsState()
-    val appLockEnabled by viewModel.appLockEnabled.collectAsState()
-    val amoledMode by viewModel.amoledMode.collectAsState()
-    val appLockTimeout by viewModel.appLockTimeout.collectAsState()
-    val currentLanguage by viewModel.language.collectAsState()
+    val shredOriginals by viewModel.secureDeleteOriginals.collectAsStateWithLifecycle()
+    val outputUri by viewModel.currentOutputUri.collectAsStateWithLifecycle()
+    val currentThemeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val currentAppTheme by viewModel.appTheme.collectAsStateWithLifecycle()
+    val dynamicColor by viewModel.dynamicColor.collectAsStateWithLifecycle()
+    val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
+    val amoledMode by viewModel.amoledMode.collectAsStateWithLifecycle()
+    val appLockTimeout by viewModel.appLockTimeout.collectAsStateWithLifecycle()
+    val currentLanguage by viewModel.language.collectAsStateWithLifecycle()
     // Consolidated UI state
     data class SettingsUiState(
         val hasStoragePermission: Boolean = PermissionHelper.hasStoragePermission(context)

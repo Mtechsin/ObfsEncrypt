@@ -29,7 +29,8 @@ class BatchEncryptionManager @Inject constructor(
         deleteOriginal: Boolean = false,
         enableIntegrity: Boolean = false,
         outputDirectory: Uri? = null,
-        keyfileUri: Uri? = null
+        keyfileUri: Uri? = null,
+        shredOriginal: Boolean = true
     ): String {
         // Initialize KeyStore if not already
         if (!secureKeyStore.isInitialized()) {
@@ -56,6 +57,7 @@ class BatchEncryptionManager @Inject constructor(
                 EncryptionWorker.KEY_PASSWORD_FILE to tempPasswordFile.absolutePath,
                 EncryptionWorker.KEY_METHOD to method.name,
                 EncryptionWorker.KEY_DELETE_ORIGINAL to deleteOriginal,
+                EncryptionWorker.KEY_SHRED_ORIGINAL to shredOriginal,
                 EncryptionWorker.KEY_ENABLE_INTEGRITY to enableIntegrity,
                 EncryptionWorker.KEY_OUTPUT_DIRECTORY to outputDirectory?.toString(),
                 EncryptionWorker.KEY_KEYFILE_URI to keyfileUri?.toString()

@@ -33,7 +33,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -149,7 +149,7 @@ fun DecryptScreen(
     }
 
     if (dialogStep == DecryptDialogStep.OUTPUT) {
-        val currentOutputUri by viewModel.currentOutputUri.collectAsState()
+        val currentOutputUri by viewModel.currentOutputUri.collectAsStateWithLifecycle()
 
         OutputLocationDialog(
             currentOutputUri = currentOutputUri,

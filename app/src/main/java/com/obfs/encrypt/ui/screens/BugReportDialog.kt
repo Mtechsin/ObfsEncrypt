@@ -22,7 +22,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,11 +60,11 @@ fun BugReportDialog(
     var building by remember { mutableStateOf(false) }
     var lastError by remember { mutableStateOf<String?>(null) }
 
-    val themeMode by viewModel.themeMode.collectAsState()
-    val language by viewModel.language.collectAsState()
-    val appLockEnabled by viewModel.appLockEnabled.collectAsState()
-    val secureDelete by viewModel.secureDeleteOriginals.collectAsState()
-    val outputUri by viewModel.currentOutputUri.collectAsState()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val language by viewModel.language.collectAsStateWithLifecycle()
+    val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
+    val secureDelete by viewModel.secureDeleteOriginals.collectAsStateWithLifecycle()
+    val outputUri by viewModel.currentOutputUri.collectAsStateWithLifecycle()
 
     fun buildAnd(action: (String) -> Unit) {
         if (building) return

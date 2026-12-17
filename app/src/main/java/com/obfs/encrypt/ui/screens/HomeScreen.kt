@@ -3,7 +3,6 @@ package com.obfs.encrypt.ui.screens
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import android.net.Uri
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -13,7 +12,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -66,7 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -126,7 +125,7 @@ fun HomeScreen(
     onNavigateToProgress: (String) -> Unit,
     onNavigateToHistory: () -> Unit
 ) {
-    val navItems = listOf(
+    val navItems = remember { listOf(
         BottomNavItem(
             titleResId = R.string.encrypt,
             selectedIcon = Icons.Filled.Shield,
@@ -137,13 +136,15 @@ fun HomeScreen(
             selectedIcon = Icons.Filled.Folder,
             unselectedIcon = Icons.Outlined.Folder
         )
-    )
+    ) }
 
     val pagerState = rememberPagerState { navItems.size }
     val scope = rememberCoroutineScope()
     var showWorkStatus by remember { mutableStateOf(false) }
-    val workInfos by viewModel.batchWorkInfo.collectAsState()
-    val hasActiveWork = workInfos.any { !it.state.isFinished }
+    val workInfos = viewModel.batchWorkInfo.collectAsStateWithLifecycle()
+    val hasActiveWork by remember(workInfos) {
+        androidx.compose.runtime.derivedStateOf { workInfos.value.any { !it.state.isFinished } }
+    }
 
     ConnectedHomeTabs(pagerState, navItems) { tabIndex ->
         when (tabIndex) {
@@ -159,7 +160,7 @@ fun HomeScreen(
                 hasActiveWork = hasActiveWork
             )
             1 -> FileBrowserScreen(
-                onNavigateBack = { scope.launch { pagerState.animateScrollToPage(0) } },
+                onNavigateBack = { scope.launch { pagerState.animateScrollToPage(0, animationSpec = Motion.SnappySpring) } },
                 onNavigateToProgress = onNavigateToProgress,
                 viewModel = viewModel,
                 isActive = pagerState.settledPage == 1
@@ -186,14 +187,17 @@ internal fun ConnectedHomeTabs(
         AnimatedNavigationBar(items = items, selectedIndex = state.currentPage,
             pagePosition = { state.currentPage + state.currentPageOffsetFraction },
             onItemSelected = { page ->
-                scope.launch {
-                    state.animateScrollToPage(page, animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 300f))
-                }
+                scope.launch { state.animateScrollToPage(page, animationSpec = Motion.SnappySpring) }
             })
     }) { padding ->
         HorizontalPager(state = state, beyondViewportPageCount = 1,
-            modifier = Modifier.padding(padding).fillMaxSize().testTag("home_pager"), key = { it }) { page ->
+            modifier = Modifier
+                .padding(padding)
+                .consumeWindowInsets(padding)
+                .fillMaxSize()
+                .testTag("home_pager"),
+            key = { it }
+        ) { page ->
             content(page)
         }
     }
@@ -203,7 +207,7 @@ private fun WorkStatusSheetWrapper(
     viewModel: MainViewModel,
     onDismiss: () -> Unit
 ) {
-    val workInfos by viewModel.batchWorkInfo.collectAsState()
+    val workInfos by viewModel.batchWorkInfo.collectAsStateWithLifecycle()
     WorkStatusSheet(
         workInfos = workInfos,
         onCancelWork = { viewModel.cancelWork(it) },
@@ -283,7 +287,7 @@ private fun AnimatedNavItem(
         } else {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
-        animationSpec = tween(180),
+        animationSpec = tween(Motion.Fast),
         label = "nav_icon_tint"
     )
 
@@ -305,21 +309,12 @@ private fun AnimatedNavItem(
             modifier = Modifier.height(indicatorHeight),
             contentAlignment = Alignment.Center
         ) {
-            AnimatedContent(
-                targetState = isSelected,
-                transitionSpec = {
-                    (fadeIn(tween(160)) + scaleIn(initialScale = 0.9f, animationSpec = tween(180))) togetherWith
-                        fadeOut(tween(100))
-                },
-                label = "icon_crossfade"
-            ) { selected ->
-                Icon(
-                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = iconTint
-                )
-            }
+            Icon(
+                imageVector = if (isSelected) item.selectedIcon else item.unselectedIcon,
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = iconTint
+            )
         }
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -377,34 +372,36 @@ private fun EncryptTabContent(
                 icon = Icons.AutoMirrored.Outlined.InsertDriveFile,
                 title = stringResource(R.string.single_file),
                 subtitle = stringResource(R.string.encrypt_one_file),
-                onClick = { pickType = PickType.SINGLE }
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            MinimalActionButton(
-                icon = Icons.Outlined.FolderZip,
-                title = stringResource(R.string.multiple_files),
-                subtitle = stringResource(R.string.batch_encrypt),
-                onClick = { pickType = PickType.MULTIPLE }
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            MinimalActionButton(
-                icon = Icons.Outlined.CreateNewFolder,
-                title = stringResource(R.string.entire_folder),
-                subtitle = stringResource(R.string.encrypt_folder_recursive),
-                onClick = { pickType = PickType.FOLDER }
-            )
-
-            Spacer(modifier = Modifier.height(24.dp))
-
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                onClick = { pickType = PickType.SINGLE },
+                primary = true
             )
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column {
+                    MinimalActionButton(
+                        icon = Icons.Outlined.FolderZip,
+                        title = stringResource(R.string.multiple_files),
+                        subtitle = stringResource(R.string.batch_encrypt),
+                        onClick = { pickType = PickType.MULTIPLE }
+                    )
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    MinimalActionButton(
+                        icon = Icons.Outlined.CreateNewFolder,
+                        title = stringResource(R.string.entire_folder),
+                        subtitle = stringResource(R.string.encrypt_folder_recursive),
+                        onClick = { pickType = PickType.FOLDER }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
 
             MinimalSecondaryAction(
                 icon = Icons.Filled.LockOpen,
@@ -436,7 +433,7 @@ internal fun EncryptionFlowHandler(
     }
 
     if (dialogStep == EncryptionDialogStep.OUTPUT) {
-        val currentOutputUri by viewModel.currentOutputUri.collectAsState()
+        val currentOutputUri by viewModel.currentOutputUri.collectAsStateWithLifecycle()
 
         OutputLocationDialog(
             currentOutputUri = currentOutputUri,
@@ -484,7 +481,7 @@ internal fun EncryptionFlowHandler(
         )
     }
 
-    val showPasswordSavePrompt by viewModel.showPasswordSavePrompt.collectAsState()
+    val showPasswordSavePrompt by viewModel.showPasswordSavePrompt.collectAsStateWithLifecycle()
     if (showPasswordSavePrompt) {
         AlertDialog(
             onDismissRequest = { viewModel.dismissPasswordSavePrompt() },
@@ -595,24 +592,27 @@ private fun MinimalActionButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     title: String,
     subtitle: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    primary: Boolean = false
 ) {
+    val colors = MaterialTheme.colorScheme
+    val foreground = if (primary) colors.onPrimaryContainer else colors.onSurface
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        shape = RoundedCornerShape(18.dp)
+        color = if (primary) colors.primaryContainer else Color.Transparent,
+        shape = if (primary) MaterialTheme.shapes.extraLarge else MaterialTheme.shapes.medium
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = if (primary) 22.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.size(48.dp)
+                color = if (primary) colors.primary else colors.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.size(if (primary) 52.dp else 44.dp)
             ) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -622,7 +622,7 @@ private fun MinimalActionButton(
                         imageVector = icon,
                         contentDescription = null,
                         modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        tint = if (primary) colors.onPrimary else colors.onSurfaceVariant
                     )
                 }
             }
@@ -632,14 +632,14 @@ private fun MinimalActionButton(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = if (primary) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = foreground
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (primary) foreground else colors.onSurfaceVariant,
                     modifier = Modifier.padding(top = 2.dp)
                 )
             }
@@ -647,7 +647,7 @@ private fun MinimalActionButton(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                tint = if (primary) foreground else colors.onSurfaceVariant,
                 modifier = Modifier.size(20.dp)
             )
         }

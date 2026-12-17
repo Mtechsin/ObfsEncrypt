@@ -2,9 +2,8 @@ package com.obfs.encrypt.ui.components
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +40,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import com.obfs.encrypt.ui.theme.Motion
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -195,6 +195,9 @@ private fun FilePreviewHeader(
 @Composable
 private fun ImagePreview(file: File) {
     var scale by remember(file) { mutableStateOf(1f) }
+    val animatedScale = animateFloatAsState(scale, tween(Motion.Standard), label = "preview_zoom")
+    val context = LocalContext.current
+    val imageRequest = remember(context, file) { ImageRequest.Builder(context).data(file).build() }
 
     Box(
         modifier = Modifier
@@ -203,34 +206,25 @@ private fun ImagePreview(file: File) {
             .padding(horizontal = 16.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f))
-            .pointerInput(Unit) {
+            .pointerInput(file) {
                 detectTapGestures(
-                    onDoubleTap = { offset ->
+                    onDoubleTap = {
                         scale = if (scale == 1f) 2f else 1f
                     }
                 )
             },
         contentAlignment = Alignment.Center
     ) {
-        val animatedScale by animateFloatAsState(
-            targetValue = scale,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            ),
-            label = "scale"
-        )
-
         AsyncImage(
-            model = ImageRequest.Builder(LocalContext.current)
-                .data(file)
-                .crossfade(true)
-                .build(),
+            model = imageRequest,
             contentDescription = file.name,
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .fillMaxSize()
-                .scale(animatedScale)
+                .graphicsLayer {
+                    scaleX = animatedScale.value
+                    scaleY = animatedScale.value
+                }
                 .padding(8.dp),
             error = androidx.compose.ui.res.painterResource(android.R.drawable.ic_menu_gallery),
             placeholder = androidx.compose.ui.res.painterResource(android.R.drawable.ic_menu_gallery)

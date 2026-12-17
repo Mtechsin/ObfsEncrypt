@@ -84,44 +84,24 @@ class AppLockManager @Inject constructor(
         if (isInitialized) return
         isInitialized = true
         
-        // Load initial values synchronously to ensure they're available before lifecycle callbacks
-        // Use runBlocking for initialization only - acceptable since this runs once at app start
-        kotlinx.coroutines.runBlocking {
-            _isLockEnabled.value = settingsRepository.appLockEnabled.first()
-            lockTimeoutMs = settingsRepository.appLockTimeout.first()
-            _requirePassword.value = settingsRepository.appLockRequirePassword.first()
-        }
-        
+        // Apply one consistent snapshot before the first lifecycle callback.
+        val initial = kotlinx.coroutines.runBlocking { settingsRepository.lockSettings.first() }
+        applyLockSettings(initial)
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
-        
-        // If app lock is disabled initially, ensure we're not locked
-        if (!_isLockEnabled.value) {
-            _isLocked.value = false
-        }
-        
-        // Then observe for changes
+
         scope.launch {
-            settingsRepository.appLockEnabled.collect { enabled ->
-                _isLockEnabled.value = enabled
-                if (!enabled) {
-                    _isLocked.value = false
-                }
+            settingsRepository.lockSettings.collect { settings ->
+                applyLockSettings(settings)
                 scheduleBackgroundLock()
             }
         }
+    }
 
-        scope.launch {
-            settingsRepository.appLockTimeout.collect { timeout ->
-                lockTimeoutMs = timeout
-                scheduleBackgroundLock()
-            }
-        }
-
-        scope.launch {
-            settingsRepository.appLockRequirePassword.collect { required ->
-                _requirePassword.value = required
-            }
-        }
+    private fun applyLockSettings(settings: SettingsRepository.LockSettings) {
+        lockTimeoutMs = settings.timeoutMs
+        _requirePassword.value = settings.requirePassword
+        _isLockEnabled.value = settings.enabled
+        if (!settings.enabled) _isLocked.value = false
     }
 
     override fun onStop(owner: LifecycleOwner) {

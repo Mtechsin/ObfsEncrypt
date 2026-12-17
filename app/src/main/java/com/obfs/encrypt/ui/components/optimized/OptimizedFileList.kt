@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,10 +21,13 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -39,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.obfs.encrypt.ui.components.SearchHighlightText
 import com.obfs.encrypt.viewmodel.FileItem
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
@@ -56,7 +60,7 @@ fun OptimizedFileList(
     onToggleSelect: (File) -> Unit,
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
-    onRefresh: () -> Unit,
+    onRefresh: suspend () -> Unit,
     onToggleFavorite: (String) -> Unit = {},
     onFilePreview: (FileItem) -> Unit = {},
     onFolderClick: ((FileItem, Rect?) -> Unit)? = null,
@@ -86,23 +90,11 @@ fun OptimizedFileList(
         }
     }
 
-    var refreshRequested by remember(currentPath) { mutableStateOf(false) }
-    val isRefreshing = isLoading && refreshRequested
-    LaunchedEffect(isLoading) {
-        if (!isLoading) refreshRequested = false
-    }
-
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = {
-            if (!isLoading) {
-                refreshRequested = true
-                onRefresh()
-            }
-        },
+    FileListRefresh(
+        directory = currentPath,
+        onRefresh = onRefresh,
         modifier = modifier.fillMaxSize()
-    ) {
-        // The actual content
+    ) { isRefreshing ->
         if (isLoading && filesAndFolders.isEmpty() && !isRefreshing) {
             // First load — centered spinner, no indicator
             Box(
@@ -160,14 +152,50 @@ fun OptimizedFileList(
                         onToggleFavorite = { onToggleFavorite(item.file.absolutePath) },
                         onThumbnailClick = { onFilePreview(item) },
                         onFolderClick = onFolderClick,
-                        listState = listState,
                         searchQuery = searchQuery
                     )
                 }
             }
         }
+    }
+}
 
+private const val MinimumRefreshIndicatorMillis = 300L
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FileListRefresh(
+    directory: String?,
+    onRefresh: suspend () -> Unit,
+    modifier: Modifier = Modifier,
+    state: PullToRefreshState = key(directory) { rememberPullToRefreshState() },
+    content: @Composable BoxScope.(isRefreshing: Boolean) -> Unit
+) {
+    key(directory) {
+        var isRefreshing by remember { mutableStateOf(false) }
+        val refresh by rememberUpdatedState(onRefresh)
+        LaunchedEffect(isRefreshing) {
+            if (!isRefreshing) return@LaunchedEffect
+            try {
+                // Keep the busy state visible even when the directory read finishes in one frame.
+                coroutineScope {
+                    val indicator = launch { delay(MinimumRefreshIndicatorMillis) }
+                    refresh()
+                    indicator.join()
+                }
+            } finally {
+                isRefreshing = false
+            }
+        }
+
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = { isRefreshing = true },
+            modifier = modifier.clipToBounds(),
+            state = state
+        ) {
+            content(isRefreshing)
+        }
     }
 }
 
@@ -229,7 +257,6 @@ private fun DisposableKeyedFileItem(
     onToggleFavorite: () -> Unit,
     onThumbnailClick: () -> Unit,
     onFolderClick: ((FileItem, Rect?) -> Unit)? = null,
-    listState: LazyListState,
     searchQuery: String = ""
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -262,7 +289,6 @@ private fun DisposableKeyedFileItem(
         onToggleFavorite = onToggleFavorite,
         onThumbnailClick = onThumbnailClick,
         onFolderClick = onFolderClick,
-        listState = listState,
         searchQuery = searchQuery
     )
 }
@@ -287,7 +313,6 @@ private fun OptimizedFileItemRow(
     onToggleFavorite: () -> Unit,
     onThumbnailClick: () -> Unit,
     onFolderClick: ((FileItem, Rect?) -> Unit)? = null,
-    listState: LazyListState,
     searchQuery: String = ""
 ) {
     val isImage = fileType == FileType.IMAGE
@@ -355,7 +380,6 @@ private fun OptimizedFileItemRow(
                     OptimizedImageThumbnail(
                         file = item.file,
                         modifier = Modifier.fillMaxSize(),
-                        listState = listState
                     )
                 }
             } else {
@@ -495,10 +519,17 @@ private fun OptimizedFileItemRow(
 @Composable
 private fun OptimizedImageThumbnail(
     file: File,
-    modifier: Modifier = Modifier,
-    listState: LazyListState
+    modifier: Modifier = Modifier
 ) {
-    val isScrolling by remember { derivedStateOf { listState.isScrollInProgress } }
+    val context = LocalContext.current
+    val request = remember(context, file) {
+        coil.request.ImageRequest.Builder(context)
+            .data(file)
+            .size(64)
+            .memoryCacheKey(file.absolutePath)
+            .diskCacheKey(file.absolutePath)
+            .build()
+    }
 
     Box(
         modifier = modifier
@@ -507,13 +538,7 @@ private fun OptimizedImageThumbnail(
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
-            model = coil.request.ImageRequest.Builder(LocalContext.current)
-                .data(file)
-                .crossfade(if (isScrolling) 0 else 300)
-                .size(64)
-                .memoryCacheKey(file.absolutePath)
-                .diskCacheKey(file.absolutePath)
-                .build(),
+            model = request,
             contentDescription = file.name,
             modifier = Modifier.fillMaxSize(),
             error = painterResource(android.R.drawable.ic_menu_gallery),

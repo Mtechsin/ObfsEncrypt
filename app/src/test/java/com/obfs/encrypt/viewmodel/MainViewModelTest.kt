@@ -1,19 +1,34 @@
 package com.obfs.encrypt.viewmodel
 
 import android.app.Application
+import android.content.IntentFilter
 import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.viewModelScope
+import androidx.work.WorkManager
 import com.obfs.encrypt.crypto.EncryptionHelper
 import com.obfs.encrypt.crypto.EncryptionMethod
-import com.obfs.encrypt.data.AppDirectoryManager
 import com.obfs.encrypt.data.EncryptionHistoryRepository
 import com.obfs.encrypt.data.SettingsRepository
 import com.obfs.encrypt.security.BiometricAuthManager
+import com.obfs.encrypt.services.CryptoService
 import com.obfs.encrypt.ui.theme.ThemeMode
 import io.mockk.every
+import io.mockk.coEvery
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkConstructor
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.Runs
+import io.mockk.unmockkConstructor
+import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
+import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -22,6 +37,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -49,7 +66,6 @@ class MainViewModelTest {
     private lateinit var application: Application
     private lateinit var encryptionHelper: EncryptionHelper
     private lateinit var settingsRepository: SettingsRepository
-    private lateinit var appDirectoryManager: AppDirectoryManager
     private lateinit var biometricAuthManager: BiometricAuthManager
     private lateinit var historyRepository: EncryptionHistoryRepository
     private lateinit var appPasswordManager: com.obfs.encrypt.security.AppPasswordManager
@@ -62,46 +78,64 @@ class MainViewModelTest {
     @Before
     fun setup() {
         Dispatchers.setMain(testDispatcher)
-        mockkStatic("androidx.documentfile.provider.DocumentFileKt")
+        mockkConstructor(IntentFilter::class)
+        every { anyConstructed<IntentFilter>().addAction(any()) } just Runs
+        mockkObject(CryptoService.Companion)
+        every { CryptoService.startService(any()) } just Runs
+        every { CryptoService.stopService(any()) } just Runs
+        mockkStatic(WorkManager::class)
+        every { WorkManager.getInstance(any<android.content.Context>()) } returns mockk {
+            every { getWorkInfosByTagFlow(any()) } returns flowOf(emptyList())
+        }
 
         // Initialize mocks
         application = mockk(relaxed = true)
         encryptionHelper = mockk(relaxed = true)
         settingsRepository = mockk(relaxed = true)
-        appDirectoryManager = mockk(relaxed = true)
         biometricAuthManager = mockk(relaxed = true)
         historyRepository = mockk(relaxed = true)
         appPasswordManager = mockk(relaxed = true)
         batchEncryptionManager = mockk(relaxed = true)
         fileEncryptionManager = mockk(relaxed = true)
+        every { fileEncryptionManager.sourceDocument(any()) } returns mockk(relaxed = true) {
+            every { name } returns "sample.txt"
+            every { length() } returns 12L
+        }
 
         // Mock repository flows with default values
         every { settingsRepository.secureDeleteOriginals } returns flowOf(true)
         every { settingsRepository.outputDirectoryUri } returns flowOf(null)
         every { settingsRepository.themeMode } returns flowOf(ThemeMode.SYSTEM)
         every { settingsRepository.dynamicColor } returns flowOf(false)
+        every { settingsRepository.appTheme } returns flowOf(com.obfs.encrypt.ui.theme.AppTheme.DEFAULT)
+        every { settingsRepository.amoledMode } returns flowOf(false)
         every { settingsRepository.quickAccessExpanded } returns flowOf(true)
         every { settingsRepository.appLockEnabled } returns flowOf(false)
         every { settingsRepository.appLockTimeout } returns flowOf(0L)
+        every { settingsRepository.language } returns flowOf("system")
+        every { settingsRepository.onboardingCompleted } returns flowOf(false)
         every { historyRepository.historyItems } returns flowOf(emptyList())
 
         viewModel = MainViewModel(
             application = application,
             encryptionHelper = encryptionHelper,
             settingsRepository = settingsRepository,
-            appDirectoryManager = appDirectoryManager,
             historyRepository = historyRepository,
             biometricAuthManager = biometricAuthManager,
             appPasswordManager = appPasswordManager,
             batchEncryptionManager = batchEncryptionManager,
             fileEncryptionManager = fileEncryptionManager
         )
+        testDispatcher.scheduler.runCurrent()
     }
 
     @After
     fun tearDown() {
+        if (::viewModel.isInitialized) viewModel.viewModelScope.cancel()
         Dispatchers.resetMain()
-        unmockkStatic("androidx.documentfile.provider.DocumentFileKt")
+        unmockkStatic(WorkManager::class)
+        unmockkObject(CryptoService.Companion)
+        unmockkConstructor(IntentFilter::class)
     }
 
     // region: Initial State Tests
@@ -351,22 +385,18 @@ class MainViewModelTest {
     // region: Encryption Method Tests
 
     @Test
-    fun encryptFiles_setsActiveState() = runTest {
-        val testUri = mockk<Uri>()
-        every { testUri.path } returns "/test/file.txt"
-        
+    fun encryptFiles_reportsSuccessAndClearsPassword() = runTest {
+        val password = "disposable".toCharArray()
         viewModel.encryptFiles(
-            uris = listOf(testUri),
-            password = charArrayOf('t', 'e', 's', 't'),
+            uris = listOf(mockk<Uri>()),
+            password = password,
             method = EncryptionMethod.STANDARD
         )
-        
-        // Operation should be active (will complete immediately in test due to mocks)
-        // The actual encryption will fail with mocks, but we can verify state transitions
-        advanceUntilIdle()
-        
-        // After completion/failure, operation should be inactive
-        assertFalse(viewModel.isOperationActive.value)
+        assertTrue(viewModel.isOperationActive.value)
+        awaitOperationEnd()
+        assertEquals(OperationOutcome.SUCCESS, viewModel.operationOutcome.value)
+        assertEquals(1f, viewModel.progressState.value.progress)
+        assertTrue(password.all { it == '0' })
     }
 
     // endregion
@@ -374,14 +404,40 @@ class MainViewModelTest {
     // region: Password Security Tests
 
     @Test
-    fun passwordIsClearedAfterEncryption() = runTest {
-        val password = charArrayOf('s', 'e', 'c', 'u', 'r', 'e')
-        val passwordContentBefore = password.concatToString()
-        
-        // Note: In real implementation, password is cleared in finally block
-        // This test verifies the test setup works
-        assertNotNull(passwordContentBefore)
-        assertTrue(passwordContentBefore.isNotEmpty())
+    fun cancellationClearsPasswordAndKeepsCanceledOutcome() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        coEvery { fileEncryptionManager.encryptUri(any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            entered.complete(Unit)
+            awaitCancellation()
+        }
+        val password = "disposable".toCharArray()
+        viewModel.encryptFiles(listOf(mockk<Uri>()), password)
+        withContext(Dispatchers.IO) { withTimeout(5_000) { entered.await() } }
+        viewModel.cancelOperation()
+        awaitOperationEnd()
+        assertEquals(OperationOutcome.CANCELED, viewModel.operationOutcome.value)
+        assertTrue(password.all { it == '0' })
+    }
+
+    @Test
+    fun failedIntegrityDoesNotReportSuccessOrDeleteSource() = runTest {
+        val source = mockk<DocumentFile>(relaxed = true)
+        every { fileEncryptionManager.sourceDocument(any()) } returns source
+        coEvery { fileEncryptionManager.decryptUri(any(), any(), any(), any(), any(), any(), any()) } returns
+            com.obfs.encrypt.crypto.DecryptionResult(
+                success = false,
+                integrityResult = com.obfs.encrypt.crypto.IntegrityResult(true, false, "Checksum mismatch")
+            )
+        val password = "disposable".toCharArray()
+        viewModel.decryptFiles(listOf(mockk<Uri>()), password, deleteOriginal = true)
+        awaitOperationEnd()
+        assertEquals(OperationOutcome.FAILED, viewModel.operationOutcome.value)
+        assertEquals("Checksum mismatch", viewModel.statusMessage.value)
+        verify(exactly = 0) { source.delete() }
+    }
+
+    private suspend fun awaitOperationEnd() = withContext(Dispatchers.IO) {
+        withTimeout(5_000) { viewModel.isOperationActive.first { !it } }
     }
 
     // endregion

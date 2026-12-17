@@ -36,7 +36,7 @@ class AppDirectoryManager @Inject constructor(
         // Requires MANAGE_EXTERNAL_STORAGE (Android 11+) or WRITE_EXTERNAL_STORAGE (≤10).
         val documentsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
         val appDir = File(documentsDir, APP_FOLDER_NAME)
-        return if (appDir.exists() || appDir.mkdirs()) appDir else null
+        return appDir.takeIf { it.isDirectory || it.mkdirs() || it.isDirectory }
     }
 
     /**
@@ -46,7 +46,7 @@ class AppDirectoryManager @Inject constructor(
     fun getOutputDirectory(): File? {
         val appDir = getAppDirectory() ?: return null
         val outputDir = File(appDir, OUTPUT_FOLDER_NAME)
-        return if (outputDir.exists() || outputDir.mkdirs()) outputDir else null
+        return outputDir.takeIf { it.isDirectory || it.mkdirs() || it.isDirectory }
     }
 
     fun getOutputDirectoryPath(): String =
@@ -60,10 +60,7 @@ class AppDirectoryManager @Inject constructor(
     fun verifyWriteAccess(): Boolean {
         return try {
             val outputDir = getOutputDirectory() ?: return false
-            val testFile = File(outputDir, ".write_test")
-            testFile.createNewFile()
-            testFile.delete()
-            true
+            File.createTempFile("obfs-write-", ".tmp", outputDir).delete()
         } catch (e: Exception) {
             false
         }

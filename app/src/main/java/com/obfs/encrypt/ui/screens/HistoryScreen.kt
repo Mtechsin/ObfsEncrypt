@@ -57,7 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,15 +87,15 @@ fun HistoryScreen(
     onNavigateBack: () -> Unit,
     viewModel: HistoryViewModel = hiltViewModel()
 ) {
-    val allItems by viewModel.allHistoryItems.collectAsState()
-    val filteredItems by viewModel.filteredItems.collectAsState()
-    val searchQuery by viewModel.searchQuery.collectAsState()
-    val selectedFilter by viewModel.selectedFilter.collectAsState()
-    val selectedItems by viewModel.selectedItems.collectAsState()
-    val isSelectionMode by viewModel.isSelectionMode.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
-    val showClearConfirmDialog by viewModel.showClearConfirmDialog.collectAsState()
-    val groupedHistory by viewModel.groupedHistory.collectAsState()
+    val allItems by viewModel.allHistoryItems.collectAsStateWithLifecycle()
+    val filteredItems by viewModel.filteredItems.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
+    val selectedItems by viewModel.selectedItems.collectAsStateWithLifecycle()
+    val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val showClearConfirmDialog by viewModel.showClearConfirmDialog.collectAsStateWithLifecycle()
+    val groupedHistory by viewModel.groupedHistory.collectAsStateWithLifecycle()
 
     var showFilterDropdown by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }

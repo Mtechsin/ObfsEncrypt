@@ -70,6 +70,7 @@ class EncryptionWorker @AssistedInject constructor(
         const val KEY_PASSWORD = "password" // DEPRECATED for security
         const val KEY_METHOD = "method"
         const val KEY_DELETE_ORIGINAL = "delete_original"
+        const val KEY_SHRED_ORIGINAL = "shred_original"
         const val KEY_ENABLE_INTEGRITY = "enable_integrity"
         const val KEY_OUTPUT_DIRECTORY = "output_directory"
         const val KEY_KEYFILE_URI = "keyfile_uri"
@@ -156,6 +157,7 @@ class EncryptionWorker @AssistedInject constructor(
                 EncryptionMethod.STANDARD
             }
             val deleteOriginal = inputData.getBoolean(KEY_DELETE_ORIGINAL, false)
+            val shredOriginal = inputData.getBoolean(KEY_SHRED_ORIGINAL, true)
             val enableIntegrity = inputData.getBoolean(KEY_ENABLE_INTEGRITY, false)
             val outputDirectory = inputData.getString(KEY_OUTPUT_DIRECTORY)?.let(Uri::parse)
             keyfileBytes = inputData.getString(KEY_KEYFILE_URI)?.let {
@@ -179,48 +181,47 @@ class EncryptionWorker @AssistedInject constructor(
                     return@withContext Result.failure()
                 }
 
-                val fileName = getFileNameFromUri(uri)
-                val fileSize = getFileSizeFromUri(uri)
+                val source = fileEncryptionManager.sourceDocument(uri)
+                val fileName = source.name ?: uri.lastPathSegment ?: "Unknown"
+                val fileSize = source.length()
 
                 try {
                     when (operation) {
                         OPERATION_ENCRYPT -> {
-                            processEncryption(uri, password, method, deleteOriginal, enableIntegrity,
+                            processEncryption(source, fileName, password, method, deleteOriginal, shredOriginal, enableIntegrity,
                                 index + 1, uris.size, outputDirectory, keyfileBytes)
                             
                             // Add to history on success
-                            historyRepository.addHistoryItem(
+                            historyRepository.recordOperation(
                                 createHistoryItem(
                                     fileName = fileName,
                                     fileSize = fileSize,
                                     operationType = EncryptionHistoryItem.OperationType.ENCRYPT,
                                     encryptionMethod = method,
                                     success = true,
-                                    secureDelete = deleteOriginal
+                                    secureDelete = deleteOriginal && shredOriginal
                                 )
                             )
                         }
                         OPERATION_DECRYPT -> {
-                            processDecryption(uri, password, deleteOriginal, enableIntegrity,
+                            processDecryption(source, fileName, password, deleteOriginal, shredOriginal, enableIntegrity,
                                 index + 1, uris.size, outputDirectory, keyfileBytes)
                             
                             // Add to history on success
-                            historyRepository.addHistoryItem(
+                            historyRepository.recordOperation(
                                 createHistoryItem(
                                     fileName = fileName,
                                     fileSize = fileSize,
                                     operationType = EncryptionHistoryItem.OperationType.DECRYPT,
-                                    success = true
+                                    success = true,
+                                    secureDelete = deleteOriginal && shredOriginal
                                 )
                             )
                         }
                     }
 
-                    // Update progress (overall file-based progress)
-                    val progress = (index + 1).toFloat() / uris.size
-                    _progress.value = progress
-                    reportProgress(operation, progress, fileName, index + 1, uris.size)
-                    setForeground(createForegroundInfo(operation, progress, fileName))
+                    // Publish completion only after output and history have been committed.
+                    publishProgress(operation, (index + 1).toFloat() / uris.size, index + 1, uris.size, fileName)
 
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -231,7 +232,7 @@ class EncryptionWorker @AssistedInject constructor(
                         e
                     )
                     // Log failure to history
-                    historyRepository.addHistoryItem(
+                    historyRepository.recordOperation(
                         createHistoryItem(
                             fileName = fileName,
                             fileSize = fileSize,
@@ -355,25 +356,21 @@ class EncryptionWorker @AssistedInject constructor(
      * Process single file encryption.
      */
     private suspend fun processEncryption(
-        uri: Uri,
+        sourceFile: androidx.documentfile.provider.DocumentFile,
+        fileName: String,
         password: CharArray,
         method: EncryptionMethod,
         deleteOriginal: Boolean,
+        shredOriginal: Boolean,
         enableIntegrity: Boolean,
         index: Int,
         totalFiles: Int,
         outputDirectory: Uri?,
         keyfileBytes: ByteArray?
     ) {
-        val sourceFile = androidx.documentfile.provider.DocumentFile.fromSingleUri(applicationContext, uri)
-            ?: throw IllegalArgumentException("Could not read source file")
-        val fileName = sourceFile.name ?: "Unknown"
-
-        val outputUri = fileEncryptionManager.createOutputFile(uri, encrypt = true, outputDirectory)
-
         fileEncryptionManager.encryptUri(
-            sourceUri = uri,
-            outputUri = outputUri,
+            sourceUri = sourceFile.uri,
+            customOutputDirUri = outputDirectory,
             password = password,
             method = method,
             enableIntegrityCheck = enableIntegrity,
@@ -384,7 +381,7 @@ class EncryptionWorker @AssistedInject constructor(
         )
 
         if (deleteOriginal) {
-            com.obfs.encrypt.data.SecureDelete.secureDelete(applicationContext, sourceFile)
+            com.obfs.encrypt.data.SecureDelete.removeAfterSuccess(applicationContext, sourceFile, shredOriginal)
         }
     }
 
@@ -392,24 +389,20 @@ class EncryptionWorker @AssistedInject constructor(
      * Process single file decryption.
      */
     private suspend fun processDecryption(
-        uri: Uri,
+        sourceFile: androidx.documentfile.provider.DocumentFile,
+        fileName: String,
         password: CharArray,
         deleteOriginal: Boolean,
+        shredOriginal: Boolean,
         verifyIntegrity: Boolean,
         index: Int,
         totalFiles: Int,
         outputDirectory: Uri?,
         keyfileBytes: ByteArray?
     ) {
-        val sourceFile = androidx.documentfile.provider.DocumentFile.fromSingleUri(applicationContext, uri)
-            ?: throw IllegalArgumentException("Cannot read source file")
-        val fileName = sourceFile.name ?: "Unknown"
-
-        val outputUri = fileEncryptionManager.createOutputFile(uri, encrypt = false, outputDirectory)
-
         val result = fileEncryptionManager.decryptUri(
-            sourceUri = uri,
-            outputUri = outputUri,
+            sourceUri = sourceFile.uri,
+            customOutputDirUri = outputDirectory,
             password = password,
             verifyIntegrity = verifyIntegrity,
             keyfileBytes = keyfileBytes,
@@ -428,7 +421,7 @@ class EncryptionWorker @AssistedInject constructor(
         }
 
         if (deleteOriginal) {
-            com.obfs.encrypt.data.SecureDelete.secureDelete(applicationContext, sourceFile)
+            com.obfs.encrypt.data.SecureDelete.removeAfterSuccess(applicationContext, sourceFile, shredOriginal)
         }
     }
 
@@ -442,7 +435,14 @@ class EncryptionWorker @AssistedInject constructor(
     ) {
         val fileProgress = if (total > 0) (current.toFloat() / total).coerceIn(0f, 1f) else 0f
         val overallProgress = (index - 1 + fileProgress) / totalFiles
-        if (overallProgress - _progress.value < 0.01f) return
+        if (fileProgress < 1f) publishProgress(operation, overallProgress, index, totalFiles, fileName)
+    }
+
+    private suspend fun publishProgress(
+        operation: String, overallProgress: Float, index: Int, totalFiles: Int, fileName: String
+    ) {
+        // WorkManager writes progress to disk. Only publish changes visible as whole percentages.
+        if (!shouldPublishProgress(_progress.value, overallProgress)) return
         _progress.value = overallProgress
         reportProgress(operation, overallProgress, fileName, index, totalFiles)
         setForeground(createForegroundInfo(operation, overallProgress, "($index/$totalFiles) $fileName"))
@@ -472,28 +472,12 @@ class EncryptionWorker @AssistedInject constructor(
     }
 
     /**
-     * Get file name from URI.
-     */
-    private fun getFileNameFromUri(uri: Uri): String {
-        return androidx.documentfile.provider.DocumentFile.fromSingleUri(applicationContext, uri)?.name
-            ?: uri.lastPathSegment ?: "Unknown"
-    }
-
-    /**
-     * Get file size from URI.
-     */
-    private fun getFileSizeFromUri(uri: Uri): Long {
-        return try {
-            androidx.documentfile.provider.DocumentFile.fromSingleUri(applicationContext, uri)?.length() ?: 0L
-        } catch (e: Exception) {
-            0L
-        }
-    }
-
-    /**
      * Securely clear password from memory.
      */
     private fun cleanupPassword(password: CharArray?) {
         password?.fill('0')
     }
 }
+
+internal fun shouldPublishProgress(previous: Float, next: Float): Boolean =
+    (next * 100).toInt() > (previous * 100).toInt()

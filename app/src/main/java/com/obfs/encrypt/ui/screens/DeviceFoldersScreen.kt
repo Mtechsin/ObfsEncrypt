@@ -1,5 +1,6 @@
 package com.obfs.encrypt.ui.screens
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,10 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -43,7 +41,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -133,18 +130,18 @@ fun DeviceFoldersScreen(
     var selectedMethod by remember { mutableStateOf(EncryptionMethod.STANDARD) }
     var dialogStep by remember { mutableStateOf<EncryptionDialogStep?>(null) }
 
-    val selectedItems by fileManagerViewModel.selectedItems.collectAsState()
+    val selectedItems by fileManagerViewModel.selectedItems.collectAsStateWithLifecycle()
 
-    val currentDirectory by fileManagerViewModel.currentDirectory.collectAsState()
-    val filesAndFolders by fileManagerViewModel.filesAndFolders.collectAsState()
-    val isLoading by fileManagerViewModel.isLoading.collectAsState()
+    val currentDirectory by fileManagerViewModel.currentDirectory.collectAsStateWithLifecycle()
+    val filesAndFolders by fileManagerViewModel.filesAndFolders.collectAsStateWithLifecycle()
+    val isLoading by fileManagerViewModel.isLoading.collectAsStateWithLifecycle()
 
     val isDecryptionMode = remember(selectedItems) {
         selectedItems.isNotEmpty() && selectedItems.all { it.name.endsWith(".obfs", ignoreCase = true) }
     }
 
     if (dialogStep == EncryptionDialogStep.OUTPUT) {
-        val currentOutputUri by viewModel.currentOutputUri.collectAsState()
+        val currentOutputUri by viewModel.currentOutputUri.collectAsStateWithLifecycle()
 
         OutputLocationDialog(
             currentOutputUri = currentOutputUri,
@@ -228,18 +225,10 @@ fun DeviceFoldersScreen(
                             }
                         },
                         actions = {
-                            val refreshRotation by animateFloatAsState(
-                                targetValue = if (isLoading) 360f else 0f,
-                                animationSpec = if (isLoading)
-                                    infiniteRepeatable(tween(800, easing = LinearEasing))
-                                else
-                                    tween(300),
-                                label = "refreshRotation"
-                            )
                             AnimatedVisibility(
                                 visible = hasSelection && filesAndFolders.isNotEmpty(),
-                                enter = fadeIn(animationSpec = tween(150)),
-                                exit = fadeOut(animationSpec = tween(150))
+                                enter = fadeIn(animationSpec = tween(Motion.Fast)),
+                                exit = fadeOut(animationSpec = tween(Motion.Fast))
                             ) {
                                 Row {
                                     IconButton(onClick = { fileManagerViewModel.selectAll() }) {
@@ -258,22 +247,18 @@ fun DeviceFoldersScreen(
                             }
                             AnimatedVisibility(
                                 visible = !hasSelection,
-                                enter = fadeIn(animationSpec = tween(150)),
-                                exit = fadeOut(animationSpec = tween(150))
+                                enter = fadeIn(animationSpec = tween(Motion.Fast)),
+                                exit = fadeOut(animationSpec = tween(Motion.Fast))
                             ) {
                                 IconButton(
                                     onClick = { fileManagerViewModel.refreshCurrentDirectory() },
                                     enabled = !isLoading
                                 ) {
-                                    Icon(
-                                        Icons.Default.Refresh,
-                                        contentDescription = "Refresh",
-                                        modifier = Modifier.rotate(refreshRotation),
-                                        tint = if (isLoading)
-                                            MaterialTheme.colorScheme.primary
-                                        else
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    if (isLoading && !hasSelection) {
+                                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                                    }
                                 }
                             }
                         },
@@ -287,8 +272,8 @@ fun DeviceFoldersScreen(
         bottomBar = {
             AnimatedVisibility(
                 visible = hasSelection,
-                enter = slideInVertically(initialOffsetY = { it }, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+                enter = slideInVertically(initialOffsetY = { it }, animationSpec = tween(Motion.Standard)),
+                exit = slideOutVertically(targetOffsetY = { it }, animationSpec = tween(Motion.Fast))
             ) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
@@ -387,7 +372,7 @@ fun DeviceFoldersScreen(
                     },
                     onSelectAll = { fileManagerViewModel.selectAll() },
                     onClearSelection = { fileManagerViewModel.clearSelection() },
-                    onRefresh = { fileManagerViewModel.refreshCurrentDirectory() },
+                    onRefresh = { fileManagerViewModel.refreshCurrentDirectory().join() },
                     currentPath = currentDirectory.absolutePath,
                     onSaveScrollPosition = { path, index, offset ->
                         fileManagerViewModel.saveScrollPosition(path, index, offset)

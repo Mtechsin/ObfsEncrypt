@@ -8,16 +8,13 @@ import androidx.lifecycle.viewModelScope
 import com.obfs.encrypt.crypto.DecryptionResult
 import com.obfs.encrypt.crypto.EncryptionHelper
 import com.obfs.encrypt.crypto.EncryptionMethod
-import com.obfs.encrypt.data.AppDirectoryManager
 import com.obfs.encrypt.data.FileEncryptionManager
 import com.obfs.encrypt.data.EncryptionHistoryItem
 import com.obfs.encrypt.data.EncryptionHistoryRepository
 import com.obfs.encrypt.data.SecureDelete
 import com.obfs.encrypt.data.ProgressState
-import com.obfs.encrypt.data.RecentFoldersRepository
 import com.obfs.encrypt.data.SettingsRepository
 import com.obfs.encrypt.data.createHistoryItem
-import com.obfs.encrypt.data.formatFileSize
 import com.obfs.encrypt.security.AppPasswordManager
 import com.obfs.encrypt.security.BiometricAuthManager
 import com.obfs.encrypt.services.CryptoService
@@ -27,12 +24,17 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -52,7 +54,6 @@ class MainViewModel @Inject constructor(
     private val application: Application,
     private val encryptionHelper: EncryptionHelper,
     private val settingsRepository: SettingsRepository,
-    private val appDirectoryManager: AppDirectoryManager,
     private val historyRepository: EncryptionHistoryRepository,
     val biometricAuthManager: BiometricAuthManager,
     val appPasswordManager: AppPasswordManager,
@@ -70,8 +71,8 @@ class MainViewModel @Inject constructor(
     val progressState: StateFlow<ProgressState> = _progressState.asStateFlow()
 
     // WorkManager observation
-    private val _batchWorkInfo = MutableStateFlow<List<WorkInfo>>(emptyList())
-    val batchWorkInfo: StateFlow<List<WorkInfo>> = _batchWorkInfo.asStateFlow()
+    val batchWorkInfo: StateFlow<List<WorkInfo>> = workManager.getWorkInfosByTagFlow("batch_operation")
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private val _progressBatchId = MutableStateFlow<String?>(null)
     val progressBatchId: StateFlow<String?> = _progressBatchId.asStateFlow()
 
@@ -91,6 +92,7 @@ class MainViewModel @Inject constructor(
 
     private val _currentOutputUri = MutableStateFlow<Uri?>(null)
     val currentOutputUri: StateFlow<Uri?> = _currentOutputUri.asStateFlow()
+    private var outputDirectoryChanged = false
 
     private val _themeMode = MutableStateFlow(ThemeMode.SYSTEM)
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
@@ -106,6 +108,7 @@ class MainViewModel @Inject constructor(
 
     private val _quickAccessExpanded = MutableStateFlow(true)
     val quickAccessExpanded: StateFlow<Boolean> = _quickAccessExpanded.asStateFlow()
+    private var quickAccessChanged = false
 
     // Keyfile support
     private val _keyfileUri = MutableStateFlow<Uri?>(null)
@@ -197,26 +200,23 @@ class MainViewModel @Inject constructor(
         // UI & locale flows
         viewModelScope.launch {
             combine(
-                settingsRepository.outputDirectoryUri,
-                settingsRepository.quickAccessExpanded,
                 settingsRepository.language,
                 settingsRepository.onboardingCompleted
-            ) { uriString, quickExpanded, language, onboardingDone ->
-                _currentOutputUri.value = uriString?.let { Uri.parse(it) }
-                _quickAccessExpanded.value = quickExpanded
+            ) { language, onboardingDone ->
                 _language.value = language
                 _onboardingCompleted.value = onboardingDone
             }.collect {}
         }
-        // History & WorkManager flows
         viewModelScope.launch {
-            combine(
-                historyRepository.historyItems,
-                workManager.getWorkInfosByTagFlow("batch_operation")
-            ) { historyItems, workInfos ->
-                _encryptionHistory.value = historyItems
-                _batchWorkInfo.value = workInfos
-            }.collect {}
+            val expanded = settingsRepository.quickAccessExpanded.first()
+            if (!quickAccessChanged) _quickAccessExpanded.value = expanded
+        }
+        viewModelScope.launch {
+            val uri = settingsRepository.outputDirectoryUri.first()
+            if (!outputDirectoryChanged) _currentOutputUri.value = uri?.let(Uri::parse)
+        }
+        viewModelScope.launch {
+            historyRepository.historyItems.collect { _encryptionHistory.value = it }
         }
     }
 
@@ -233,6 +233,7 @@ class MainViewModel @Inject constructor(
     }
 
     fun setCurrentOutputDirectory(uri: Uri?) {
+        outputDirectoryChanged = true
         _currentOutputUri.value = uri
         viewModelScope.launch { settingsRepository.setOutputDirectoryUri(uri?.toString()) }
     }
@@ -268,9 +269,12 @@ class MainViewModel @Inject constructor(
     }
 
     fun setQuickAccessExpanded(expanded: Boolean) {
+        quickAccessChanged = true
         _quickAccessExpanded.value = expanded
         viewModelScope.launch { settingsRepository.setQuickAccessExpanded(expanded) }
     }
+
+    fun toggleQuickAccessExpanded() = setQuickAccessExpanded(!_quickAccessExpanded.value)
 
     fun setKeyfileUri(uri: Uri?) {
         _keyfileUri.value = uri
@@ -308,15 +312,15 @@ class MainViewModel @Inject constructor(
         _progress.value = 0f
         _progressState.value = ProgressState()
         _isPaused.value = false
-        CryptoService.stopService(application)
     }
 
     fun togglePause() {
+        if (!_isOperationActive.value || _progressBatchId.value != null) return
         _isPaused.value = !_isPaused.value
         _progressState.value = _progressState.value.copy(isPaused = _isPaused.value)
     }
 
-    private fun updateProgressState(
+    private suspend fun updateProgressState(
         current: Long,
         total: Long,
         startTime: Long,
@@ -325,6 +329,7 @@ class MainViewModel @Inject constructor(
         currentFileIndex: Int = 0,
         isIndeterminate: Boolean = false
     ) {
+        currentCoroutineContext().ensureActive()
         val fileProgress = if (total > 0) (current.toFloat() / total).coerceIn(0f, 1f) else 0f
         val progress = if (totalFiles > 0 && currentFileIndex > 0) {
             (currentFileIndex - 1 + fileProgress) / totalFiles
@@ -445,7 +450,8 @@ class MainViewModel @Inject constructor(
         _progressState.value = ProgressState()
     }
 
-    private fun completeOperation(message: String) {
+    private suspend fun completeOperation(message: String) {
+        currentCoroutineContext().ensureActive()
         _statusMessage.value = message
         _progress.value = 1f
         _progressState.value = _progressState.value.copy(progress = 1f, isIndeterminate = false)
@@ -453,30 +459,31 @@ class MainViewModel @Inject constructor(
     }
 
     private fun launchFileOperation(
-        password: CharArray,
+        password: CharArray?,
         foregroundService: Boolean = true,
         operation: suspend () -> Unit
     ) {
         if (_isOperationActive.value) {
-            password.fill('0')
+            password?.fill('0')
             return
         }
         resetProgressScreen()
         _isPaused.value = false
         _lastDecryptionResult.value = null
         _isOperationActive.value = true
-        currentJob = viewModelScope.launch {
+        currentJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 if (foregroundService) CryptoService.startService(application)
                 withContext(Dispatchers.IO) { operation() }
             } catch (cancelled: CancellationException) {
+                _progressBatchId.value?.let(batchEncryptionManager::cancel)
                 _operationOutcome.value = OperationOutcome.CANCELED
                 throw cancelled
             } catch (error: Exception) {
                 _statusMessage.value = error.localizedMessage.orEmpty()
                 _operationOutcome.value = OperationOutcome.FAILED
             } finally {
-                password.fill('0')
+                password?.fill('0')
                 _isOperationActive.value = false
                 _isPaused.value = false
                 if (foregroundService) CryptoService.stopService(application)
@@ -495,9 +502,13 @@ class MainViewModel @Inject constructor(
         val outputUri = _currentOutputUri.value
         val keyfileUri = _keyfileUri.value
         launchFileOperation(password, foregroundService = false) {
-            _progressBatchId.value = batchEncryptionManager.enqueueBatch(
-                operation, uris, password, method, deleteOriginal, integrity, outputUri, keyfileUri
-            )
+            withContext(NonCancellable) {
+                _progressBatchId.value = batchEncryptionManager.enqueueBatch(
+                    operation, uris, password, method, deleteOriginal, integrity, outputUri, keyfileUri,
+                    shredOriginal = _secureDeleteOriginals.value
+                )
+            }
+            currentCoroutineContext().ensureActive()
         }
     }
 
@@ -506,74 +517,40 @@ class MainViewModel @Inject constructor(
         password: CharArray,
         method: EncryptionMethod = EncryptionMethod.STANDARD,
         deleteOriginal: Boolean = false,
-        enableIntegrityCheck: Boolean = false
+        enableIntegrityCheck: Boolean = true
     ) {
-        if (uris.isEmpty()) return
-        if (uris.size > BATCH_THRESHOLD) {
-            launchBackgroundBatch(EncryptionWorker.OPERATION_ENCRYPT, uris, password, method,
-                deleteOriginal, enableIntegrityCheck)
+        startPickedFiles(uris, password, method, deleteOriginal, enableIntegrityCheck)
+    }
+
+    fun decryptFiles(
+        uris: List<Uri>,
+        password: CharArray,
+        deleteOriginal: Boolean = false,
+        verifyIntegrity: Boolean = true
+    ) {
+        startPickedFiles(uris, password, null, deleteOriginal, verifyIntegrity)
+    }
+
+    private fun startPickedFiles(
+        uris: List<Uri>,
+        password: CharArray,
+        method: EncryptionMethod?,
+        deleteOriginal: Boolean,
+        integrity: Boolean
+    ) {
+        val distinctUris = uris.distinct()
+        if (distinctUris.isEmpty()) {
+            password.fill('0')
             return
         }
-
-        launchFileOperation(password) {
-            _progressState.value = ProgressState(totalFiles = uris.size)
-            val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
-            try {
-                uris.forEachIndexed { index, uri ->
-                    _statusMessage.value = "Encrypting file ${index + 1} of ${uris.size}..."
-                    val fileName = getFileNameFromUri(uri)
-                    val fileSize = getFileSizeFromUri(uri)
-                    
-                    _progressState.value = _progressState.value.copy(
-                        currentFile = fileName,
-                        currentFileIndex = index + 1
-                    )
-
-                    try {
-                        processSingleEncryption(
-                            uri = uri, 
-                            password = password, 
-                            method = method, 
-                            deleteOriginal = deleteOriginal, 
-                            keyfileBytes = keyfileBytes, 
-                            enableIntegrityCheck = enableIntegrityCheck,
-                            currentFileIndex = index + 1,
-                            totalFiles = uris.size
-                        )
-                        // Add to history on success
-                        historyRepository.addHistoryItem(
-                            createHistoryItem(
-                                fileName = fileName,
-                                fileSize = fileSize,
-                                operationType = EncryptionHistoryItem.OperationType.ENCRYPT,
-                                encryptionMethod = method,
-                                success = true,
-                                secureDelete = deleteOriginal
-                            )
-                        )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (e: Exception) {
-                        // Add failed operation to history
-                        historyRepository.addHistoryItem(
-                            createHistoryItem(
-                                fileName = fileName,
-                                fileSize = fileSize,
-                                operationType = EncryptionHistoryItem.OperationType.ENCRYPT,
-                                encryptionMethod = method,
-                                success = false,
-                                errorMessage = e.localizedMessage
-                            )
-                        )
-                        throw e
-                    }
-                }
-                completeOperation("Encryption Complete!")
-                
-                // Request password save if biometric is enabled
-                requestPasswordSave(password)
-            } finally {
-                keyfileBytes?.fill(0)
+        if (distinctUris.size > BATCH_THRESHOLD) {
+            launchBackgroundBatch(
+                if (method == null) EncryptionWorker.OPERATION_DECRYPT else EncryptionWorker.OPERATION_ENCRYPT,
+                distinctUris, password, method ?: EncryptionMethod.STANDARD, deleteOriginal, integrity
+            )
+        } else {
+            launchFileOperation(password) {
+                processFiles(distinctUris, password, method, deleteOriginal, integrity)
             }
         }
     }
@@ -583,79 +560,13 @@ class MainViewModel @Inject constructor(
         password: CharArray,
         method: EncryptionMethod = EncryptionMethod.STANDARD,
         deleteOriginal: Boolean = false,
-        enableIntegrityCheck: Boolean = false
+        enableIntegrityCheck: Boolean = true
     ) {
         launchFileOperation(password) {
-            val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
-            try {
-                val rootFolder = DocumentFile.fromTreeUri(application, treeUri)?.takeIf { it.isDirectory }
-                    ?: throw IllegalArgumentException("Could not read the selected folder")
-                    val files = mutableListOf<DocumentFile>()
-                    collectDocumentFiles(rootFolder, files)
-                    require(files.isNotEmpty()) { "No files to encrypt" }
-                    _progressState.value = ProgressState(totalFiles = files.size)
-                    files.forEachIndexed { index, file ->
-                        _statusMessage.value = "Encrypting ${file.name} (${index + 1}/${files.size})"
-                        processSingleEncryption(
-                            uri = file.uri, 
-                            password = password, 
-                            method = method, 
-                            deleteOriginal = deleteOriginal, 
-                            keyfileBytes = keyfileBytes, 
-                            enableIntegrityCheck = enableIntegrityCheck,
-                            currentFileIndex = index + 1,
-                            totalFiles = files.size
-                        )
-                    }
-                    completeOperation("Folder Encryption Complete!")
-                    
-                    // Request password save if biometric is enabled
-                    requestPasswordSave(password)
-            } finally {
-                keyfileBytes?.fill(0)
-            }
-        }
-    }
-
-    fun decryptFiles(
-        uris: List<Uri>, 
-        password: CharArray, 
-        deleteOriginal: Boolean = false,
-        verifyIntegrity: Boolean = true
-    ) {
-        if (uris.isEmpty()) return
-        if (uris.size > BATCH_THRESHOLD) {
-            launchBackgroundBatch(EncryptionWorker.OPERATION_DECRYPT, uris, password,
-                EncryptionMethod.STANDARD, deleteOriginal, verifyIntegrity)
-            return
-        }
-
-        launchFileOperation(password) {
-            _progressState.value = ProgressState(totalFiles = uris.size)
-            val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
-            try {
-                uris.forEachIndexed { index, uri ->
-                    _statusMessage.value = "Decrypting file ${index + 1} of ${uris.size}..."
-                    val fileName = getFileNameFromUri(uri)
-                    _progressState.value = _progressState.value.copy(
-                        currentFile = fileName,
-                        currentFileIndex = index + 1
-                    )
-                    val result = processSingleDecryption(
-                        uri = uri, 
-                        password = password, 
-                        deleteOriginal = deleteOriginal, 
-                        keyfileBytes = keyfileBytes, 
-                        verifyIntegrity = verifyIntegrity,
-                        currentFileIndex = index + 1,
-                        totalFiles = uris.size
-                    )
-                    _lastDecryptionResult.value = result
-                }
-                completeOperation("Decryption Complete!")
-            } finally {
-                keyfileBytes?.fill(0)
-            }
+            val root = DocumentFile.fromTreeUri(application, treeUri)?.takeIf { it.isDirectory }
+                ?: throw IllegalArgumentException("Could not read the selected folder")
+            val uris = fileEncryptionManager.listTreeFiles(root.uri)
+            processFiles(uris, password, method, deleteOriginal, enableIntegrityCheck)
         }
     }
 
@@ -664,65 +575,9 @@ class MainViewModel @Inject constructor(
         password: CharArray,
         method: EncryptionMethod = EncryptionMethod.STANDARD,
         deleteOriginal: Boolean = false,
-        enableIntegrityCheck: Boolean = false
+        enableIntegrityCheck: Boolean = true
     ) {
-        if (files.isEmpty()) return
-        currentJob = viewModelScope.launch(Dispatchers.IO) {
-            _isOperationActive.value = true
-            _progress.value = 0f
-            _isPaused.value = false
-            CryptoService.startService(application)
-            try {
-                // Read keyfile if set
-                val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
-                
-                val allFiles = mutableListOf<File>()
-                for (f in files) collectJavaFiles(f, allFiles)
-
-                if (allFiles.isEmpty()) {
-                    _statusMessage.value = "No files to encrypt"
-                    _isOperationActive.value = false
-                    CryptoService.stopService(application)
-                    return@launch
-                }
-
-                _progressState.value = ProgressState(totalFiles = allFiles.size)
-                allFiles.forEachIndexed { index, file ->
-                    if (!file.exists()) {
-                        _statusMessage.value = "File not found: ${file.name}"
-                        return@forEachIndexed
-                    }
-                    if (!file.canRead()) {
-                        _statusMessage.value = "Cannot read file: ${file.name}"
-                        return@forEachIndexed
-                    }
-                    _statusMessage.value = "Encrypting file ${index + 1} of ${allFiles.size}..."
-                    _progressState.value = _progressState.value.copy(
-                        currentFile = file.name,
-                        currentFileIndex = index + 1
-                    )
-                    processDirectEncryption(
-                        file = file, 
-                        password = password, 
-                        method = method, 
-                        deleteOriginal = deleteOriginal, 
-                        keyfileBytes = keyfileBytes, 
-                        enableIntegrityCheck = enableIntegrityCheck,
-                        currentFileIndex = index + 1,
-                        totalFiles = allFiles.size
-                    )
-                }
-                _statusMessage.value = "Encryption Complete!"
-                _progress.value = 1f
-            } catch (e: Exception) {
-                _statusMessage.value = "Error: ${e.localizedMessage}"
-                e.printStackTrace()
-            } finally {
-                password.fill('0')
-                _isOperationActive.value = false
-                CryptoService.stopService(application)
-            }
-        }
+        startDirectFiles(files, password, method, deleteOriginal, enableIntegrityCheck)
     }
 
     fun decryptDirectFiles(
@@ -731,409 +586,121 @@ class MainViewModel @Inject constructor(
         deleteOriginal: Boolean = false,
         verifyIntegrity: Boolean = true
     ) {
-        if (files.isEmpty()) return
-        currentJob = viewModelScope.launch(Dispatchers.IO) {
-            _isOperationActive.value = true
-            _progress.value = 0f
-            _isPaused.value = false
-            CryptoService.startService(application)
-            try {
-                // Read keyfile if set
-                val keyfileBytes = _keyfileUri.value?.let { readKeyfile(it) }
-                
-                val allFiles = mutableListOf<File>()
-                for (f in files) collectJavaFiles(f, allFiles)
+        startDirectFiles(files, password, null, deleteOriginal, verifyIntegrity)
+    }
 
-                if (allFiles.isEmpty()) {
-                    _statusMessage.value = "No files to decrypt"
-                    _isOperationActive.value = false
-                    CryptoService.stopService(application)
-                    return@launch
+    private fun startDirectFiles(
+        files: List<File>,
+        password: CharArray,
+        method: EncryptionMethod?,
+        deleteOriginal: Boolean,
+        integrity: Boolean
+    ) {
+        if (files.isEmpty()) {
+            password.fill('0')
+            return
+        }
+        launchFileOperation(password) {
+            val visited = mutableSetOf<File>()
+            val sources = linkedSetOf<Uri>()
+            for (file in files) {
+                currentCoroutineContext().ensureActive()
+                require(file.exists()) { "File not found: ${file.name}" }
+                val entries = file.walkTopDown()
+                    .onEnter { visited.add(it.canonicalFile) }
+                    .onFail { _, error -> throw error }
+                for (entry in entries) {
+                    currentCoroutineContext().ensureActive()
+                    if (entry.isFile) sources.add(Uri.fromFile(entry.canonicalFile))
                 }
-
-                _progressState.value = ProgressState(totalFiles = allFiles.size)
-                allFiles.forEachIndexed { index, file ->
-                    if (!file.exists()) {
-                        _statusMessage.value = "File not found: ${file.name}"
-                        return@forEachIndexed
-                    }
-                    if (!file.canRead()) {
-                        _statusMessage.value = "Cannot read file: ${file.name}"
-                        return@forEachIndexed
-                    }
-                    _statusMessage.value = "Decrypting file ${index + 1} of ${allFiles.size}..."
-                    _progressState.value = _progressState.value.copy(
-                        currentFile = file.name,
-                        currentFileIndex = index + 1
-                    )
-                    val result = processDirectDecryption(
-                        file = file, 
-                        password = password, 
-                        deleteOriginal = deleteOriginal, 
-                        keyfileBytes = keyfileBytes, 
-                        verifyIntegrity = verifyIntegrity,
-                        currentFileIndex = index + 1,
-                        totalFiles = allFiles.size
-                    )
-                    _lastDecryptionResult.value = result
-                }
-                _statusMessage.value = "Decryption Complete!"
-                _progress.value = 1f
-            } catch (e: Exception) {
-                _statusMessage.value = "Error: ${e.localizedMessage}"
-                e.printStackTrace()
-            } finally {
-                password.fill('0')
-                _isOperationActive.value = false
-                CryptoService.stopService(application)
             }
+            processFiles(sources.toList(), password, method, deleteOriginal, integrity)
         }
     }
-    
-    /**
-     * Generate and save a new keyfile.
-     */
+
     fun generateKeyfile(outputUri: Uri, size: Int = 256) {
-        currentJob = viewModelScope.launch(Dispatchers.IO) {
-            _isOperationActive.value = true
+        launchFileOperation(password = null, foregroundService = false) {
             _statusMessage.value = "Generating keyfile..."
+            val key = encryptionHelper.generateKeyfile(size)
             try {
-                val keyfileBytes = encryptionHelper.generateKeyfile(size)
-                
-                val app = getApplication<Application>()
-                val cr = app.contentResolver
-                
-                val outputDir = DocumentFile.fromTreeUri(app, outputUri)
+                val outputDir = DocumentFile.fromTreeUri(application, outputUri)
                     ?: throw IllegalStateException("Output directory not accessible")
-                val targetFile = outputDir.createFile("application/octet-stream", "keyfile_${System.currentTimeMillis()}.key")
+                val target = outputDir.createFile("application/octet-stream", "keyfile_${System.currentTimeMillis()}.key")
                     ?: throw IllegalStateException("Cannot create keyfile")
-                
-                cr.openOutputStream(targetFile.uri)?.use { outputStream ->
-                    outputStream.write(keyfileBytes)
-                    outputStream.flush()
+                try {
+                    val output = application.contentResolver.openOutputStream(target.uri)
+                        ?: throw IllegalStateException("Cannot open the keyfile for writing")
+                    output.use { it.write(key) }
+                    currentCoroutineContext().ensureActive()
+                } catch (error: Exception) {
+                    runCatching { target.delete() }
+                    throw error
                 }
-                
-                // Clear sensitive data
-                keyfileBytes.fill(0)
-                
-                _statusMessage.value = "Keyfile generated successfully!"
-            } catch (e: Exception) {
-                _statusMessage.value = "Error: ${e.localizedMessage}"
+                completeOperation("Keyfile generated successfully!")
             } finally {
-                _isOperationActive.value = false
+                key.fill(0)
             }
         }
     }
 
-    // ─── Private helpers ───────────────────────────────────────────────────────
-    
-    private suspend fun readKeyfile(uri: Uri): ByteArray {
-        val app = getApplication<Application>()
-        return encryptionHelper.readKeyfile(app.contentResolver, uri)
-    }
-
-    /**
-     * Encrypt a SAF-picked file (Uri).
-     */
-    private suspend fun processSingleEncryption(
-        uri: Uri, 
-        password: CharArray, 
-        method: EncryptionMethod = EncryptionMethod.STANDARD, 
-        deleteOriginal: Boolean = false,
-        keyfileBytes: ByteArray? = null,
-        enableIntegrityCheck: Boolean = false,
-        currentFileIndex: Int = 0,
-        totalFiles: Int = 0
-    ) {
-        val app = getApplication<Application>()
-        val fileName = getFileNameFromUri(uri)
-        val sourceFile = DocumentFile.fromSingleUri(app, uri)
-            ?: throw IllegalArgumentException("Could not read source file")
-
-        val outputUri = fileEncryptionManager.createOutputFile(
-            inputUri = uri,
-            encrypt = true,
-            customOutputDirUri = _currentOutputUri.value
-        )
-
-        fileEncryptionManager.encryptUri(
-            sourceUri = uri,
-            outputUri = outputUri,
-            password = password,
-            method = method,
-            enableIntegrityCheck = enableIntegrityCheck,
-            keyfileBytes = keyfileBytes,
-            isPaused = _isPaused.asStateFlow(),
-            progressCallback = { current, total, startTime ->
-                updateProgressState(
-                    current = current,
-                    total = total,
-                    startTime = startTime,
-                    fileName = fileName,
-                    currentFileIndex = currentFileIndex,
-                    totalFiles = totalFiles
-                )
-            }
-        )
-
-        if (deleteOriginal) {
-            _statusMessage.value = "Securely shredding original..."
-            SecureDelete.secureDelete(app, sourceFile)
-        }
-    }
-
-    /**
-     * Decrypt a SAF-picked .obfs file back to plaintext.
-     */
-    private suspend fun processSingleDecryption(
-        uri: Uri, 
-        password: CharArray, 
-        deleteOriginal: Boolean = false,
-        keyfileBytes: ByteArray? = null,
-        verifyIntegrity: Boolean = true,
-        currentFileIndex: Int = 0,
-        totalFiles: Int = 0
-    ): DecryptionResult {
-        val app = getApplication<Application>()
-        val fileName = getFileNameFromUri(uri)
-        val sourceFile = DocumentFile.fromSingleUri(app, uri) 
-            ?: throw IllegalArgumentException("Cannot read source file")
-
-        val outputUri = fileEncryptionManager.createOutputFile(
-            inputUri = uri,
-            encrypt = false,
-            customOutputDirUri = _currentOutputUri.value
-        )
-
-        val result = fileEncryptionManager.decryptUri(
-            sourceUri = uri,
-            outputUri = outputUri,
-            password = password,
-            verifyIntegrity = verifyIntegrity,
-            keyfileBytes = keyfileBytes,
-            isPaused = _isPaused.asStateFlow(),
-            progressCallback = { current, total, startTime ->
-                updateProgressState(
-                    current = current,
-                    total = total,
-                    startTime = startTime,
-                    fileName = fileName,
-                    currentFileIndex = currentFileIndex,
-                    totalFiles = totalFiles
-                )
-            }
-        )
-
-        // Fixed CRIT-03: never delete the source archive when integrity failed.
-        // EncryptionHelper now returns success=false on HMAC/checksum failure,
-        // but double-gate here so a future caller can't regress silently.
-        val integrityOk = result.integrityResult?.isValid ?: true
-        if (deleteOriginal && result.success && integrityOk) {
-            _statusMessage.value = "Securely shredding encrypted archive..."
-            SecureDelete.secureDelete(app, sourceFile)
-        } else if (deleteOriginal && !integrityOk) {
-            _statusMessage.value = "Integrity check failed — original kept for safety."
-        }
-        
-        return result
-    }
-
-    /**
-     * Encrypt a raw java.io.File (device mode).
-     */
-    private suspend fun processDirectEncryption(
-        file: File,
+    private suspend fun processFiles(
+        uris: List<Uri>,
         password: CharArray,
-        method: EncryptionMethod = EncryptionMethod.STANDARD,
-        deleteOriginal: Boolean = false,
-        keyfileBytes: ByteArray? = null,
-        enableIntegrityCheck: Boolean = false,
-        currentFileIndex: Int = 0,
-        totalFiles: Int = 0
+        method: EncryptionMethod?,
+        deleteOriginal: Boolean,
+        integrity: Boolean
     ) {
-        val app = getApplication<Application>()
-        val mimeType = "application/octet-stream"
-        val outName = "${file.name}.obfs"
-        val fileSize = file.length()
-
-        val outStream: java.io.OutputStream = when (val safUri = _currentOutputUri.value) {
-            null -> {
-                val sameDir = file.parentFile
-                    ?: appDirectoryManager.getOutputDirectory()
-                    ?: throw IllegalStateException("Could not determine output directory")
-                java.io.FileOutputStream(uniqueFile(sameDir, outName))
-            }
-            else -> {
-                val outputDir = DocumentFile.fromTreeUri(app, safUri)
-                    ?: throw IllegalStateException("Output SAF directory not accessible")
-                val targetFile = outputDir.createFile(mimeType, outName)
-                    ?: throw IllegalStateException("Cannot create output file in SAF directory")
-                app.contentResolver.openOutputStream(targetFile.uri)
-                    ?: throw IllegalStateException("Cannot open output stream for SAF file")
-            }
-        }
-
+        val encrypt = method != null
+        require(uris.isNotEmpty()) { if (encrypt) "No files to encrypt" else "No files to decrypt" }
+        val outputDirectory = _currentOutputUri.value
+        val shred = deleteOriginal && _secureDeleteOriginals.value
+        val keyfile = _keyfileUri.value?.let { encryptionHelper.readKeyfile(application.contentResolver, it) }
+        _progressState.value = ProgressState(totalFiles = uris.size)
+        val operation = if (encrypt) EncryptionHistoryItem.OperationType.ENCRYPT else EncryptionHistoryItem.OperationType.DECRYPT
         try {
-            file.inputStream().use { inStream ->
-                outStream.use { os ->
-                    encryptionHelper.encrypt(
-                        inputStream = inStream,
-                        outputStream = os,
-                        password = password,
-                        method = method,
-                        progressCallback = { current, total, startTime ->
-                            updateProgressState(
-                                current = current,
-                                total = total,
-                                startTime = startTime,
-                                fileName = file.name,
-                                currentFileIndex = currentFileIndex,
-                                totalFiles = totalFiles
-                            )
-                        },
-                        totalSize = fileSize,
-                        keyfileBytes = keyfileBytes,
-                        enableIntegrityCheck = enableIntegrityCheck,
-                        isPaused = _isPaused.asStateFlow()
-                    )
+            uris.forEachIndexed { index, uri ->
+                currentCoroutineContext().ensureActive()
+                val source = fileEncryptionManager.sourceDocument(uri)
+                val name = source.name ?: "Unknown"
+                val size = source.length()
+                val number = index + 1
+                _statusMessage.value = if (encrypt) "Encrypting file $number of ${uris.size}…" else "Decrypting file $number of ${uris.size}…"
+                _progressState.value = _progressState.value.copy(currentFile = name, currentFileIndex = number)
+
+                val reportProgress: suspend (Long, Long, Long) -> Unit = { current, total, started ->
+                    updateProgressState(current, total, started, name, uris.size, number)
                 }
-            }
-        } catch (e: Exception) {
-            try { outStream.close() } catch (_: Exception) {}
-            throw e
-        }
-
-        if (deleteOriginal) {
-            _statusMessage.value = "Deleting original file..."
-            if (!file.delete()) _statusMessage.value = "Warning: Could not delete original file"
-        }
-    }
-
-    /**
-     * Decrypt a raw java.io.File (device mode).
-     */
-    private suspend fun processDirectDecryption(
-        file: File,
-        password: CharArray,
-        deleteOriginal: Boolean = false,
-        keyfileBytes: ByteArray? = null,
-        verifyIntegrity: Boolean = true,
-        currentFileIndex: Int = 0,
-        totalFiles: Int = 0
-    ): DecryptionResult {
-        val app = getApplication<Application>()
-        val outName = file.name.removeSuffix(".obfs").ifEmpty { "Decrypted_${System.currentTimeMillis()}" }
-        val fileSize = file.length()
-
-        val outStream: java.io.OutputStream = when (val safUri = _currentOutputUri.value) {
-            null -> {
-                val sameDir = file.parentFile
-                    ?: appDirectoryManager.getOutputDirectory()
-                    ?: throw IllegalStateException("Could not determine output directory")
-                java.io.FileOutputStream(uniqueFile(sameDir, outName))
-            }
-            else -> {
-                val outputDir = DocumentFile.fromTreeUri(app, safUri)
-                    ?: throw IllegalStateException("Output SAF directory not accessible")
-                val targetFile = outputDir.createFile("*/*", outName)
-                    ?: throw IllegalStateException("Cannot create output file in SAF directory")
-                app.contentResolver.openOutputStream(targetFile.uri)
-                    ?: throw IllegalStateException("Cannot open output stream for SAF file")
-            }
-        }
-
-        val result = try {
-            file.inputStream().use { inStream ->
-                outStream.use { os ->
-                    encryptionHelper.decrypt(
-                        inputStream = inStream,
-                        outputStream = os,
-                        password = password,
-                        method = EncryptionMethod.STANDARD,
-                        progressCallback = { current, total, startTime ->
-                            updateProgressState(
-                                current = current,
-                                total = total,
-                                startTime = startTime,
-                                fileName = file.name,
-                                currentFileIndex = currentFileIndex,
-                                totalFiles = totalFiles
-                            )
-                        },
-                        totalSize = fileSize,
-                        keyfileBytes = keyfileBytes,
-                        verifyIntegrity = verifyIntegrity,
-                        isPaused = _isPaused.asStateFlow()
+                try {
+                    if (method != null) {
+                        fileEncryptionManager.encryptUri(uri, outputDirectory, password, method, integrity, keyfile,
+                            _isPaused, reportProgress)
+                    } else {
+                        val result = fileEncryptionManager.decryptUri(uri, outputDirectory, password, integrity, keyfile,
+                            _isPaused, reportProgress)
+                        _lastDecryptionResult.value = result
+                        if (!result.success || result.integrityResult?.isValid == false) {
+                            throw SecurityException(result.integrityResult?.message ?: "Integrity verification failed")
+                        }
+                    }
+                    if (deleteOriginal) {
+                        SecureDelete.removeAfterSuccess(application, source, shred)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    historyRepository.recordOperation(
+                        createHistoryItem(name, size, operation, method, success = false, errorMessage = error.localizedMessage)
                     )
+                    throw error
                 }
+                historyRepository.recordOperation(createHistoryItem(name, size, operation, method, secureDelete = shred))
             }
-        } catch (e: Exception) {
-            try { outStream.close() } catch (_: Exception) {}
-            throw e
-        }
-
-        // Fixed CRIT-03 (device mode): same integrity gate as SAF path.
-        val integrityOk = result.integrityResult?.isValid ?: true
-        if (deleteOriginal && result.success && integrityOk) {
-            _statusMessage.value = "Deleting encrypted file..."
-            if (!file.delete()) _statusMessage.value = "Warning: Could not delete encrypted file"
-        } else if (deleteOriginal && !integrityOk) {
-            _statusMessage.value = "Integrity check failed — encrypted file kept for safety."
-        }
-        
-        return result
-    }
-
-    // ─── Utilities ─────────────────────────────────────────────────────────────
-
-    private fun uniqueFile(dir: File, name: String): File {
-        var f = File(dir, name)
-        if (!f.exists()) return f
-        val base = name.substringBeforeLast(".")
-        val ext = if (name.contains(".")) ".${name.substringAfterLast(".")}" else ""
-        var counter = 1
-        while (f.exists()) {
-            f = File(dir, "$base ($counter)$ext")
-            counter++
-        }
-        return f
-    }
-
-    private fun collectJavaFiles(file: File, result: MutableList<File>) {
-        if (file.isDirectory) {
-            file.listFiles()?.forEach { collectJavaFiles(it, result) }
-        } else {
-            result.add(file)
+            completeOperation(if (encrypt) "Encryption complete" else "Decryption complete")
+            if (encrypt) requestPasswordSave(password)
+        } finally {
+            keyfile?.fill(0)
         }
     }
-
-    private fun collectDocumentFiles(dir: DocumentFile, result: MutableList<DocumentFile>) {
-        dir.listFiles().forEach { file ->
-            if (file.isDirectory) collectDocumentFiles(file, result)
-            else result.add(file)
-        }
-    }
-
-    // ─── Helper methods for history tracking ───────────────────────────────────
-
-    private fun getFileNameFromUri(uri: Uri): String {
-        return try {
-            val app = getApplication<Application>()
-            DocumentFile.fromSingleUri(app, uri)?.name ?: uri.lastPathSegment ?: "Unknown"
-        } catch (e: Exception) {
-            "Unknown"
-        }
-    }
-
-    private fun getFileSizeFromUri(uri: Uri): Long {
-        return try {
-            val app = getApplication<Application>()
-            DocumentFile.fromSingleUri(app, uri)?.length() ?: 0L
-        } catch (e: Exception) {
-            0L
-        }
-    }
-
     /**
      * Clear all encryption history.
      */

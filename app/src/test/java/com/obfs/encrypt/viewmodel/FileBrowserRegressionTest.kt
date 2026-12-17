@@ -53,7 +53,9 @@ class FileBrowserRegressionTest {
     }
 
     @After fun teardown() {
-        if (::viewModel.isInitialized) viewModel.viewModelScope.cancel()
+        if (::viewModel.isInitialized) runBlocking {
+            viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
+        }
         Dispatchers.resetMain()
         mainDispatcher.close()
         unmockkStatic(Environment::class)
@@ -63,6 +65,29 @@ class FileBrowserRegressionTest {
     private suspend fun awaitLoaded() {
         withTimeout(5000) { viewModel.isLoading.first { !it } }
         assertNull(viewModel.error.value)
+    }
+
+    // Set OBFESC_BROWSER_BENCHMARK=1 and run this test with --rerun-tasks.
+    @Test fun benchmarkLoadedFolder() = runBlocking {
+        Assume.assumeTrue(System.getenv("OBFESC_BROWSER_BENCHMARK") == "1")
+        repeat(1000) { File(root, "Photo-$it.jpg").createNewFile() }
+        withContext(mainDispatcher) { viewModel.refreshCurrentDirectory() }.join()
+        val sorts = mutableListOf<Long>()
+        val searches = mutableListOf<Long>()
+        repeat(12) { i ->
+            sorts += kotlin.system.measureNanoTime {
+                withContext(mainDispatcher) { viewModel.toggleSortAscending() }
+                awaitLoaded()
+                assertEquals(if (i % 2 == 0) "z.txt" else "a.txt", viewModel.filesAndFolders.value[1].name)
+            }
+            searches += kotlin.system.measureNanoTime {
+                withContext(mainDispatcher) { viewModel.updateSearchQuery("photo-${i % 9 + 1}") }
+                withTimeout(5000) { viewModel.searchResults.first { it?.size == 111 } }
+            }
+            withContext(mainDispatcher) { viewModel.clearSearch() }
+        }
+        fun medianMs(times: List<Long>) = times.drop(3).sorted()[4] / 1e6
+        println("Median ms sort=${medianMs(sorts)} search=${medianMs(searches)}")
     }
 
     @Test fun descendingSortKeepsFoldersFirst() = runBlocking {
@@ -97,6 +122,20 @@ class FileBrowserRegressionTest {
         assertTrue(viewModel.filesAndFolders.value.any { it.name == "new.txt" })
     }
 
+    @Test fun refreshingKeepsRowsAndCanBeAwaited() = runBlocking {
+        File(root, "new.txt").writeText("new")
+        val refresh = withContext(mainDispatcher) {
+            val previousRows = viewModel.filesAndFolders.value
+            viewModel.clearCache()
+            viewModel.refreshCurrentDirectory().also {
+                assertEquals(previousRows, viewModel.filesAndFolders.value)
+            }
+        }
+        withTimeout(5000) { refresh.join() }
+        assertFalse(viewModel.isLoading.value)
+        assertTrue(viewModel.filesAndFolders.value.any { it.name == "new.txt" })
+    }
+
     @Test fun rapidNavigationKeepsFinalFolderAndLoadingState() = runBlocking {
         withContext(mainDispatcher) {
             viewModel.navigateTo(child)
@@ -106,6 +145,21 @@ class FileBrowserRegressionTest {
         awaitLoaded()
         assertEquals(child, viewModel.currentDirectory.value)
         assertTrue(viewModel.filesAndFolders.value.isEmpty())
+    }
+
+    @Test fun localSearchTracksSortingAndExplicitRefresh() = runBlocking {
+        withContext(mainDispatcher) { viewModel.updateSearchQuery(".TXT") }
+        suspend fun awaitNames(vararg names: String) {
+            withTimeout(5000) {
+                viewModel.searchResults.first { rows -> rows?.map { it.name } == names.toList() }
+            }
+        }
+        awaitNames("a.txt", "z.txt")
+        withContext(mainDispatcher) { viewModel.toggleSortAscending() }
+        awaitNames("z.txt", "a.txt")
+        File(root, "new.txt").writeText("new")
+        withContext(mainDispatcher) { viewModel.refreshCurrentDirectory() }.join()
+        awaitNames("z.txt", "new.txt", "a.txt")
     }
 
     @Test fun clearingSearchRestoresNullResults() = runBlocking {

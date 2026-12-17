@@ -215,6 +215,10 @@
     <string name="output_location_access_error">Can’t save to that folder. Choose another one.</string>
     <string name="output_location_saved_preference">This becomes the default for future operations.</string>
     <string name="progress_preparing">Preparing files…</string>
+    <string name="progress_no_operation">No file operation is active</string>
+    <string name="go_to_parent_folder">Go up one folder</string>
+    <string name="expand_section">Expand</string>
+    <string name="collapse_section">Collapse</string>
     <string name="app_locked">App locked</string>
     <string name="invalid_obfs_selection">Some selected files could not be opened as .obfs files.</string>
     <string name="progress_queued">Waiting to start</string>

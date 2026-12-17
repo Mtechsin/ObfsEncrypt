@@ -21,6 +21,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.obfs.encrypt.ui.screens.*
+import com.obfs.encrypt.ui.theme.Motion
 import com.obfs.encrypt.viewmodel.MainViewModel
 
 sealed class Screen(val route: String) {
@@ -64,20 +65,20 @@ fun AppNavigation(
         startDestination = Screen.Home.route,
         modifier = modifier.fillMaxSize(),
         enterTransition = {
-            slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 8 * direction } +
-                fadeIn(tween(220))
+            slideInHorizontally(tween(Motion.Screen, easing = FastOutSlowInEasing)) { it / 12 * direction } +
+                fadeIn(tween(Motion.Standard))
         },
         exitTransition = {
-            slideOutHorizontally(tween(280, easing = FastOutSlowInEasing)) { -it / 16 * direction } +
-                fadeOut(tween(160))
+            slideOutHorizontally(tween(Motion.Screen, easing = FastOutSlowInEasing)) { -it / 24 * direction } +
+                fadeOut(tween(Motion.Fast))
         },
         popEnterTransition = {
-            slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 16 * direction } +
-                fadeIn(tween(200))
+            slideInHorizontally(tween(Motion.Screen, easing = FastOutSlowInEasing)) { -it / 24 * direction } +
+                fadeIn(tween(Motion.Standard))
         },
         popExitTransition = {
-            slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { it / 8 * direction } +
-                fadeOut(tween(180))
+            slideOutHorizontally(tween(Motion.Screen, easing = FastOutSlowInEasing)) { it / 12 * direction } +
+                fadeOut(tween(Motion.Fast))
         }
     ) {
         composable(Screen.Home.route) {
@@ -117,10 +118,9 @@ fun AppNavigation(
                 onIncomingFileHandled = onIncomingFileHandled
             )
         }
-        composable(Screen.Progress.route) { entry ->
+        composable(Screen.Progress.route) {
             ProgressScreen(
                 viewModel = vm,
-                operation = entry.arguments?.getString("operation") ?: "encrypt",
                 onNavigateBack = { navController.popBackStack() }
             )
         }

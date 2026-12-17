@@ -1,23 +1,30 @@
 package com.obfs.encrypt.viewmodel
 
 import android.app.Application
-import androidx.documentfile.provider.DocumentFile
-import com.obfs.encrypt.crypto.EncryptionHelper
+import android.os.Environment
+import androidx.lifecycle.viewModelScope
 import com.obfs.encrypt.data.AppDirectoryManager
 import com.obfs.encrypt.data.SettingsRepository
-import com.obfs.encrypt.security.BiometricAuthManager
+import com.obfs.encrypt.performance.TraceSection
 import io.mockk.every
+import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkObject
 import io.mockk.mockkStatic
+import io.mockk.Runs
+import io.mockk.unmockkObject
 import io.mockk.unmockkStatic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,8 +32,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.concurrent.Executors
 
 /**
  * Unit tests for FileManagerViewModel.
@@ -40,14 +50,13 @@ import java.io.File
 @OptIn(ExperimentalCoroutinesApi::class)
 class FileManagerViewModelTest {
 
-    private val testDispatcher = StandardTestDispatcher()
+    @get:Rule val temporaryFolder = TemporaryFolder()
+    private val testDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
 
     // Mocks
     private lateinit var application: Application
-    private lateinit var encryptionHelper: EncryptionHelper
     private lateinit var settingsRepository: SettingsRepository
     private lateinit var appDirectoryManager: AppDirectoryManager
-    private lateinit var biometricAuthManager: BiometricAuthManager
     private lateinit var quickAccessRepository: com.obfs.encrypt.data.QuickAccessRepository
     private lateinit var recentFoldersRepository: com.obfs.encrypt.data.RecentFoldersRepository
 
@@ -61,25 +70,30 @@ class FileManagerViewModelTest {
     private lateinit var testFile2: File
 
     @Before
-    fun setup() {
+    fun setup() = runBlocking {
         Dispatchers.setMain(testDispatcher)
-        mockkStatic("androidx.documentfile.provider.DocumentFileKt")
+        mockkStatic(Environment::class)
+        mockkObject(TraceSection)
+        every { TraceSection.begin(any()) } just Runs
+        every { TraceSection.end() } just Runs
 
         // Initialize mocks
         application = mockk(relaxed = true)
-        encryptionHelper = mockk(relaxed = true)
         settingsRepository = mockk(relaxed = true)
         appDirectoryManager = mockk(relaxed = true)
-        biometricAuthManager = mockk(relaxed = true)
         quickAccessRepository = mockk(relaxed = true)
         recentFoldersRepository = mockk(relaxed = true)
 
         // Mock repository flows
-        every { settingsRepository.secureDeleteOriginals } returns flowOf(true)
-        every { settingsRepository.outputDirectoryUri } returns flowOf(null)
+        every { settingsRepository.fileSortOrder } returns flowOf("NAME")
+        every { settingsRepository.fileSortAscending } returns flowOf(true)
+        every { quickAccessRepository.favoritePaths } returns flowOf(emptySet())
+        every { recentFoldersRepository.recentFolders } returns flowOf(emptyList())
+        every { appDirectoryManager.getAppDirectory() } returns null
 
         // Create temporary test directory structure
-        testRoot = createTempDir("test_root")
+        testRoot = temporaryFolder.root
+        every { Environment.getExternalStorageDirectory() } returns testRoot
         testSubdir = File(testRoot, "subdir").apply { mkdir() }
         testFile1 = File(testRoot, "file1.txt").apply { createNewFile() }
         testFile2 = File(testRoot, "file2.txt").apply { createNewFile() }
@@ -89,50 +103,54 @@ class FileManagerViewModelTest {
             settingsRepository = settingsRepository,
             quickAccessRepository = quickAccessRepository,
             recentFoldersRepository = recentFoldersRepository,
-            appDirectoryManager = mockk()
+            appDirectoryManager = appDirectoryManager
         )
+        awaitLoad()
     }
 
     @After
     fun tearDown() {
+        if (::viewModel.isInitialized) runBlocking {
+            viewModel.viewModelScope.coroutineContext.job.cancelAndJoin()
+        }
         Dispatchers.resetMain()
-        unmockkStatic("androidx.documentfile.provider.DocumentFileKt")
-        
-        // Clean up test files
-        testFile1.delete()
-        testFile2.delete()
-        testSubdir.delete()
-        testRoot.delete()
+        testDispatcher.close()
+        unmockkStatic(Environment::class)
+        unmockkObject(TraceSection)
+    }
+
+    private suspend fun awaitLoad() {
+        withTimeout(5000) { viewModel.isLoading.first { !it } }
     }
 
     // region: Initial State Tests
 
     @Test
-    fun initialCurrentDirectory_isNotNull() = runTest {
+    fun initialCurrentDirectory_isNotNull() = runBlocking {
         assertNotNull(viewModel.currentDirectory.value)
     }
 
     @Test
-    fun initialFilesAndFolders_isEmpty() = runTest {
+    fun initialFilesAndFolders_isEmpty() = runBlocking {
         // Initial load should populate files
-        advanceUntilIdle()
+        awaitLoad()
         // Files may or may not be empty depending on test environment
         // Just verify it's not null
         assertNotNull(viewModel.filesAndFolders.value)
     }
 
     @Test
-    fun initialSelectedItems_isEmpty() = runTest {
+    fun initialSelectedItems_isEmpty() = runBlocking {
         assertTrue(viewModel.selectedItems.value.isEmpty())
     }
 
     @Test
-    fun initialIsLoading_isFalse() = runTest {
+    fun initialIsLoading_isFalse() = runBlocking {
         assertFalse(viewModel.isLoading.value)
     }
 
     @Test
-    fun initialError_isNull() = runTest {
+    fun initialError_isNull() = runBlocking {
         assertNull(viewModel.error.value)
     }
 
@@ -141,29 +159,29 @@ class FileManagerViewModelTest {
     // region: File Selection Tests
 
     @Test
-    fun toggleSelection_addsFileWhenNotSelected() = runTest {
+    fun toggleSelection_addsFileWhenNotSelected() = runBlocking {
         viewModel.toggleSelection(testFile1)
-        advanceUntilIdle()
+        awaitLoad()
 
         assertTrue(viewModel.selectedItems.value.contains(testFile1))
     }
 
     @Test
-    fun toggleSelection_removesFileWhenSelected() = runTest {
+    fun toggleSelection_removesFileWhenSelected() = runBlocking {
         viewModel.toggleSelection(testFile1)
-        advanceUntilIdle()
+        awaitLoad()
         
         viewModel.toggleSelection(testFile1)
-        advanceUntilIdle()
+        awaitLoad()
 
         assertFalse(viewModel.selectedItems.value.contains(testFile1))
     }
 
     @Test
-    fun toggleSelection_multipleFiles() = runTest {
+    fun toggleSelection_multipleFiles() = runBlocking {
         viewModel.toggleSelection(testFile1)
         viewModel.toggleSelection(testFile2)
-        advanceUntilIdle()
+        awaitLoad()
 
         assertEquals(2, viewModel.selectedItems.value.size)
         assertTrue(viewModel.selectedItems.value.contains(testFile1))
@@ -171,25 +189,25 @@ class FileManagerViewModelTest {
     }
 
     @Test
-    fun clearSelection_removesAllSelections() = runTest {
+    fun clearSelection_removesAllSelections() = runBlocking {
         viewModel.toggleSelection(testFile1)
         viewModel.toggleSelection(testFile2)
-        advanceUntilIdle()
+        awaitLoad()
 
         viewModel.clearSelection()
-        advanceUntilIdle()
+        awaitLoad()
 
         assertTrue(viewModel.selectedItems.value.isEmpty())
     }
 
     @Test
-    fun selectAll_selectsAllFilesInCurrentDirectory() = runTest {
+    fun selectAll_selectsAllFilesInCurrentDirectory() = runBlocking {
         // Navigate to test directory first
         viewModel.navigateTo(testRoot)
-        advanceUntilIdle()
+        awaitLoad()
 
         viewModel.selectAll()
-        advanceUntilIdle()
+        awaitLoad()
 
         val selected = viewModel.selectedItems.value
         // Should select all non-directory items
@@ -197,30 +215,30 @@ class FileManagerViewModelTest {
     }
 
     @Test
-    fun invertSelection_selectsUnselectedAndViceVersa() = runTest {
+    fun invertSelection_selectsUnselectedAndViceVersa() = runBlocking {
         viewModel.navigateTo(testRoot)
-        advanceUntilIdle()
+        awaitLoad()
 
         // Select one file
         viewModel.toggleSelection(testFile1)
-        advanceUntilIdle()
+        awaitLoad()
 
         val initialSize = viewModel.selectedItems.value.size
 
         viewModel.invertSelection()
-        advanceUntilIdle()
+        awaitLoad()
 
         // After invert, previously selected should be unselected and vice versa
         assertFalse(viewModel.selectedItems.value.contains(testFile1))
     }
 
     @Test
-    fun selectNone_clearsSelection() = runTest {
+    fun selectNone_clearsSelection() = runBlocking {
         viewModel.toggleSelection(testFile1)
-        advanceUntilIdle()
+        awaitLoad()
 
         viewModel.selectNone()
-        advanceUntilIdle()
+        awaitLoad()
 
         assertTrue(viewModel.selectedItems.value.isEmpty())
     }
@@ -230,76 +248,75 @@ class FileManagerViewModelTest {
     // region: Navigation Tests
 
     @Test
-    fun navigateTo_validDirectory_updatesCurrentDirectory() = runTest {
+    fun navigateTo_validDirectory_updatesCurrentDirectory() = runBlocking {
         viewModel.navigateTo(testSubdir)
-        advanceUntilIdle()
+        awaitLoad()
 
         assertEquals(testSubdir, viewModel.currentDirectory.value)
     }
 
     @Test
-    fun navigateTo_invalidFile_setsError() = runTest {
+    fun navigateTo_invalidFile_setsError() = runBlocking {
         val nonExistentFile = File(testRoot, "nonexistent.txt")
         
         viewModel.navigateTo(nonExistentFile)
-        advanceUntilIdle()
+        awaitLoad()
 
         assertNotNull(viewModel.error.value)
         assertTrue(viewModel.error.value!!.contains("Cannot read directory"))
     }
 
     @Test
-    fun navigateTo_fileInsteadOfDirectory_setsError() = runTest {
+    fun navigateTo_fileInsteadOfDirectory_setsError() = runBlocking {
         viewModel.navigateTo(testFile1)
-        advanceUntilIdle()
+        awaitLoad()
 
         assertNotNull(viewModel.error.value)
     }
 
     @Test
-    fun navigateUp_fromSubdirectory_goesToParent() = runTest {
+    fun navigateUp_fromSubdirectory_goesToParent() = runBlocking {
         viewModel.navigateTo(testSubdir)
-        advanceUntilIdle()
+        awaitLoad()
 
         val result = viewModel.navigateUp()
-        advanceUntilIdle()
+        awaitLoad()
 
         assertTrue(result)
         assertEquals(testRoot, viewModel.currentDirectory.value)
     }
 
     @Test
-    fun navigateUp_fromRoot_returnsFalse() = runTest {
+    fun navigateUp_fromRoot_returnsFalse() = runBlocking {
         // Start at root (already there from initialization)
-        advanceUntilIdle()
+        awaitLoad()
         
         val result = viewModel.navigateUp()
-        advanceUntilIdle()
+        awaitLoad()
 
-        // May return false if already at top
-        // Just verify it doesn't crash
+        assertFalse(result)
     }
 
     @Test
-    fun navigateToPath_validPath_updatesDirectory() = runTest {
+    fun navigateToPath_validPath_updatesDirectory() = runBlocking {
         viewModel.navigateToPath(testSubdir.absolutePath)
-        advanceUntilIdle()
+        awaitLoad()
 
         assertEquals(testSubdir, viewModel.currentDirectory.value)
     }
 
     @Test
-    fun navigateToPath_invalidPath_setsError() = runTest {
+    fun navigateToPath_invalidPath_setsError() = runBlocking {
         viewModel.navigateToPath("/nonexistent/path/12345")
-        advanceUntilIdle()
+        awaitLoad()
 
         assertNotNull(viewModel.error.value)
     }
 
     @Test
-    fun refreshCurrentDirectory_reloadsFiles() = runTest {
+    fun refreshCurrentDirectory_reloadsFiles() = runBlocking<Unit> {
         viewModel.navigateTo(testRoot)
-        advanceUntilIdle()
+        awaitLoad()
 
         val initialCount = viewModel.filesAndFolders.value.size
 
@@ -307,7 +324,7 @@ class FileManagerViewModelTest {
         val newFile = File(testRoot, "newfile.txt").apply { createNewFile() }
 
         viewModel.refreshCurrentDirectory()
-        advanceUntilIdle()
+        awaitLoad()
 
         // Should include the new file
         assertTrue(viewModel.filesAndFolders.value.size >= initialCount)
@@ -321,13 +338,13 @@ class FileManagerViewModelTest {
     // region: Cache Tests
 
     @Test
-    fun clearCache_removesAllCachedEntries() = runTest {
+    fun clearCache_removesAllCachedEntries() = runBlocking {
         // Navigate to multiple directories to populate cache
         viewModel.navigateTo(testRoot)
-        advanceUntilIdle()
+        awaitLoad()
         
         viewModel.navigateTo(testSubdir)
-        advanceUntilIdle()
+        awaitLoad()
 
         viewModel.clearCache()
 
@@ -335,12 +352,12 @@ class FileManagerViewModelTest {
     }
 
     @Test
-    fun trimCache_removesOldestEntries() = runTest {
+    fun trimCache_removesOldestEntries() = runBlocking {
         // Navigate to multiple directories to populate cache
         repeat(10) { i ->
             val dir = File(testRoot, "dir$i").apply { mkdir() }
             viewModel.navigateTo(dir)
-            advanceUntilIdle()
+            awaitLoad()
         }
 
         viewModel.trimCache(5)
@@ -349,19 +366,19 @@ class FileManagerViewModelTest {
     }
 
     @Test
-    fun directoryCache_preventsRedundantDiskReads() = runTest {
+    fun directoryCache_preventsRedundantDiskReads() = runBlocking {
         // Navigate to a directory
         viewModel.navigateTo(testRoot)
-        advanceUntilIdle()
+        awaitLoad()
 
         val firstLoad = viewModel.filesAndFolders.value
 
         // Navigate away and back
         viewModel.navigateTo(testSubdir)
-        advanceUntilIdle()
+        awaitLoad()
         
         viewModel.navigateTo(testRoot)
-        advanceUntilIdle()
+        awaitLoad()
 
         // Should load from cache (instant)
         val secondLoad = viewModel.filesAndFolders.value
@@ -374,38 +391,35 @@ class FileManagerViewModelTest {
     // region: Error Handling Tests
 
     @Test
-    fun error_isClearedOnSuccessfulNavigation() = runTest {
+    fun error_isClearedOnSuccessfulNavigation() = runBlocking {
         // Cause an error
         viewModel.navigateTo(File("/nonexistent"))
-        advanceUntilIdle()
+        awaitLoad()
 
         assertNotNull(viewModel.error.value)
 
         // Navigate to valid directory
         viewModel.navigateTo(testRoot)
-        advanceUntilIdle()
+        awaitLoad()
 
         // Error should be cleared
         assertNull(viewModel.error.value)
     }
 
     @Test
-    fun loadDirectory_withPermissionDenied_setsError() = runTest {
-        // Create a directory and remove read permissions
-        val noReadDir = File(testRoot, "noread").apply { 
-            mkdir()
-            setReadable(false)
+    fun loadDirectory_withPermissionDenied_setsError() = runBlocking {
+        val noReadDir = mockk<File> {
+            every { isDirectory } returns true
+            every { canRead() } returns false
+            every { name } returns "noread"
         }
 
         viewModel.navigateTo(noReadDir)
-        advanceUntilIdle()
+        awaitLoad()
 
         // Should set error for unreadable directory
         assertNotNull(viewModel.error.value)
 
-        // Cleanup
-        noReadDir.setReadable(true)
-        noReadDir.delete()
     }
 
     // endregion
@@ -413,9 +427,9 @@ class FileManagerViewModelTest {
     // region: File Sorting Tests
 
     @Test
-    fun filesAndFolders_sortedFoldersFirst() = runTest {
+    fun filesAndFolders_sortedFoldersFirst() = runBlocking {
         viewModel.navigateTo(testRoot)
-        advanceUntilIdle()
+        awaitLoad()
 
         val items = viewModel.filesAndFolders.value
         val folders = items.filter { it.isDirectory }
@@ -430,9 +444,9 @@ class FileManagerViewModelTest {
     }
 
     @Test
-    fun filesAndFolders_sortedAlphabetically() = runTest {
+    fun filesAndFolders_sortedAlphabetically() = runBlocking {
         viewModel.navigateTo(testRoot)
-        advanceUntilIdle()
+        awaitLoad()
 
         val items = viewModel.filesAndFolders.value
         

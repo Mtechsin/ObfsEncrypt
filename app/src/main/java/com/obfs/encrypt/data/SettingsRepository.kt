@@ -14,6 +14,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 // Extension property to create DataStore instance
@@ -24,9 +25,11 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "se
  * Persists user preferences across app restarts.
  */
 @Singleton
-class SettingsRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+class SettingsRepository internal constructor(
+    private val store: DataStore<Preferences>
 ) {
+    @Inject constructor(@ApplicationContext context: Context) : this(context.dataStore)
+
     companion object {
         val SECURE_DELETE_KEY = booleanPreferencesKey("secure_delete_originals")
         val OUTPUT_DIRECTORY_URI_KEY = stringPreferencesKey("output_directory_uri")
@@ -48,44 +51,44 @@ class SettingsRepository @Inject constructor(
      * Flow of secure delete originals setting.
      * Default: true (secure delete is enabled)
      */
-    val secureDeleteOriginals: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    val secureDeleteOriginals: Flow<Boolean> = store.data.map { preferences ->
         preferences[SECURE_DELETE_KEY] ?: true
-    }
+    }.distinctUntilChanged()
 
     /**
      * Flow of output directory URI.
      * Default: null (use source directory)
      */
-    val outputDirectoryUri: Flow<String?> = context.dataStore.data.map { preferences ->
+    val outputDirectoryUri: Flow<String?> = store.data.map { preferences ->
         preferences[OUTPUT_DIRECTORY_URI_KEY]
-    }
+    }.distinctUntilChanged()
 
     /**
      * Flow of theme mode.
      * Default: SYSTEM
      */
-    val themeMode: Flow<ThemeMode> = context.dataStore.data.map { preferences ->
+    val themeMode: Flow<ThemeMode> = store.data.map { preferences ->
         val themeStr = preferences[THEME_MODE_KEY]
         when (themeStr) {
             "LIGHT" -> ThemeMode.LIGHT
             "DARK" -> ThemeMode.DARK
             else -> ThemeMode.SYSTEM
         }
-    }
+    }.distinctUntilChanged()
 
     /**
      * Flow of dynamic color setting (Material You).
      * Default: false (use default app colors)
      */
-    val dynamicColor: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    val dynamicColor: Flow<Boolean> = store.data.map { preferences ->
         preferences[DYNAMIC_COLOR_KEY] ?: false
-    }
+    }.distinctUntilChanged()
 
     /**
      * Flow of app theme color.
      * Default: DEFAULT (Blue/Lemon)
      */
-    val appTheme: Flow<AppTheme> = context.dataStore.data.map { preferences ->
+    val appTheme: Flow<AppTheme> = store.data.map { preferences ->
         val themeStr = preferences[APP_THEME_KEY]
         when (themeStr) {
             "RED" -> AppTheme.RED
@@ -95,88 +98,78 @@ class SettingsRepository @Inject constructor(
             "AMOLED" -> AppTheme.DEFAULT  // Backward compat: AMOLED is now a toggle, not a theme
             else -> AppTheme.DEFAULT
         }
-    }
+    }.distinctUntilChanged()
 
     /**
      * Flow of AMOLED mode setting.
      * When enabled + dark mode, backgrounds become pure black for OLED power savings.
      * Default: false (or true if user had AMOLED theme selected before migration)
      */
-    val amoledMode: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    val amoledMode: Flow<Boolean> = store.data.map { preferences ->
         // If user explicitly set amoled_mode, use that
         // Otherwise, check if they had the old AMOLED theme selected (migration)
         preferences[AMOLED_MODE_KEY] ?: (preferences[APP_THEME_KEY] == "AMOLED")
-    }
+    }.distinctUntilChanged()
 
     /**
      * Flow of quick access expanded state.
      * Default: true (expanded)
      */
-    val quickAccessExpanded: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    val quickAccessExpanded: Flow<Boolean> = store.data.map { preferences ->
         preferences[QUICK_ACCESS_EXPANDED_KEY] ?: true
-    }
+    }.distinctUntilChanged()
 
-    /**
-     * Flow of app lock enabled setting.
-     * Default: false (app lock disabled)
-     */
-    val appLockEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
-        preferences[APP_LOCK_ENABLED_KEY] ?: false
-    }
+    internal data class LockSettings(val enabled: Boolean, val timeoutMs: Long, val requirePassword: Boolean)
 
-    /**
-     * Flow of app lock timeout (milliseconds).
-     * Default: 0 (lock immediately when app is backgrounded)
-     */
-    val appLockTimeout: Flow<Long> = context.dataStore.data.map { preferences ->
-        preferences[APP_LOCK_TIMEOUT_KEY] ?: 0L
-    }
+    internal val lockSettings = store.data.map { preferences ->
+        LockSettings(
+            enabled = preferences[APP_LOCK_ENABLED_KEY] ?: false,
+            timeoutMs = preferences[APP_LOCK_TIMEOUT_KEY] ?: 0L,
+            requirePassword = preferences[APP_LOCK_REQUIRE_PASSWORD_KEY] ?: true
+        )
+    }.distinctUntilChanged()
 
-    /**
-     * Flow of app lock requiring password.
-     * Default: true (password required for unlock)
-     */
-    val appLockRequirePassword: Flow<Boolean> = context.dataStore.data.map { preferences ->
-        preferences[APP_LOCK_REQUIRE_PASSWORD_KEY] ?: true
-    }
+    val appLockEnabled = lockSettings.map { it.enabled }.distinctUntilChanged()
+    val appLockTimeout = lockSettings.map { it.timeoutMs }.distinctUntilChanged()
+    val appLockRequirePassword = lockSettings.map { it.requirePassword }.distinctUntilChanged()
 
     /**
      * Flow of language setting.
      * Default: "system" (follow system language)
      */
-    val language: Flow<String> = context.dataStore.data.map { preferences ->
+    val language: Flow<String> = store.data.map { preferences ->
         preferences[LANGUAGE_KEY] ?: "system"
-    }
+    }.distinctUntilChanged()
 
     /**
      * Flow of file sort order setting.
      * Default: NAME
      */
-    val fileSortOrder: Flow<String> = context.dataStore.data.map { preferences ->
+    val fileSortOrder: Flow<String> = store.data.map { preferences ->
         preferences[FILE_SORT_ORDER_KEY] ?: "NAME"
-    }
+    }.distinctUntilChanged()
 
     /**
      * Flow of file sort ascending setting.
      * Default: true
      */
-    val fileSortAscending: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    val fileSortAscending: Flow<Boolean> = store.data.map { preferences ->
         preferences[FILE_SORT_ASCENDING_KEY] ?: true
-    }
+    }.distinctUntilChanged()
 
     /**
      * Flow of onboarding completed status.
      * Default: false (onboarding not completed)
      */
-    val onboardingCompleted: Flow<Boolean> = context.dataStore.data.map { preferences ->
+    val onboardingCompleted: Flow<Boolean> = store.data.map { preferences ->
         preferences[ONBOARDING_COMPLETED_KEY] ?: false
-    }
+    }.distinctUntilChanged()
 
     /**
      * Update file sort order setting.
      */
     suspend fun setFileSortOrder(sortOrder: String) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[FILE_SORT_ORDER_KEY] = sortOrder
         }
     }
@@ -185,7 +178,7 @@ class SettingsRepository @Inject constructor(
      * Update file sort ascending setting.
      */
     suspend fun setFileSortAscending(ascending: Boolean) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[FILE_SORT_ASCENDING_KEY] = ascending
         }
     }
@@ -194,7 +187,7 @@ class SettingsRepository @Inject constructor(
      * Mark onboarding as completed.
      */
     suspend fun setOnboardingCompleted(completed: Boolean) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[ONBOARDING_COMPLETED_KEY] = completed
         }
     }
@@ -203,7 +196,7 @@ class SettingsRepository @Inject constructor(
      * Update secure delete originals setting.
      */
     suspend fun setSecureDeleteOriginals(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[SECURE_DELETE_KEY] = enabled
         }
     }
@@ -213,7 +206,7 @@ class SettingsRepository @Inject constructor(
      * Pass null to clear and use source directory.
      */
     suspend fun setOutputDirectoryUri(uri: String?) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             if (uri != null) {
                 preferences[OUTPUT_DIRECTORY_URI_KEY] = uri
             } else {
@@ -226,7 +219,7 @@ class SettingsRepository @Inject constructor(
      * Update theme mode.
      */
     suspend fun setThemeMode(mode: ThemeMode) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[THEME_MODE_KEY] = mode.name
         }
     }
@@ -235,7 +228,7 @@ class SettingsRepository @Inject constructor(
      * Update dynamic color setting.
      */
     suspend fun setDynamicColor(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[DYNAMIC_COLOR_KEY] = enabled
         }
     }
@@ -244,7 +237,7 @@ class SettingsRepository @Inject constructor(
      * Update AMOLED mode setting.
      */
     suspend fun setAmoledMode(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[AMOLED_MODE_KEY] = enabled
         }
     }
@@ -253,7 +246,7 @@ class SettingsRepository @Inject constructor(
      * Update app theme color.
      */
     suspend fun setAppTheme(theme: AppTheme) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[APP_THEME_KEY] = theme.name
         }
     }
@@ -262,7 +255,7 @@ class SettingsRepository @Inject constructor(
      * Update quick access expanded state.
      */
     suspend fun setQuickAccessExpanded(expanded: Boolean) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[QUICK_ACCESS_EXPANDED_KEY] = expanded
         }
     }
@@ -271,7 +264,7 @@ class SettingsRepository @Inject constructor(
      * Update app lock enabled setting.
      */
     suspend fun setAppLockEnabled(enabled: Boolean) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[APP_LOCK_ENABLED_KEY] = enabled
         }
     }
@@ -280,7 +273,7 @@ class SettingsRepository @Inject constructor(
      * Update app lock timeout (milliseconds).
      */
     suspend fun setAppLockTimeout(timeout: Long) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[APP_LOCK_TIMEOUT_KEY] = timeout
         }
     }
@@ -289,7 +282,7 @@ class SettingsRepository @Inject constructor(
      * Update app lock requiring password.
      */
     suspend fun setAppLockRequirePassword(required: Boolean) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[APP_LOCK_REQUIRE_PASSWORD_KEY] = required
         }
     }
@@ -299,7 +292,7 @@ class SettingsRepository @Inject constructor(
      * @param language Language code: "en", "ar", or "system"
      */
     suspend fun setLanguage(language: String) {
-        context.dataStore.edit { preferences ->
+        store.edit { preferences ->
             preferences[LANGUAGE_KEY] = language
         }
     }

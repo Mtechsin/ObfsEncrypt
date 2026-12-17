@@ -20,10 +20,14 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.core.animateFloatAsState
 
 object Motion {
+    const val Fast = 120
+    const val Standard = 180
+    const val Screen = 220
+
     // Default spring for smooth, snappy UI
     val SnappySpring = spring<Float>(
         dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = Spring.StiffnessMedium
+        stiffness = 550f
     )
 
     val BouncySpring = spring<Float>(

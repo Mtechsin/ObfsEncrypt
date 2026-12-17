@@ -31,8 +31,14 @@ fun FilePathBreadcrumb(
     onHomeClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pathParts = remember(currentPath) {
-        generatePathParts(currentPath)
+    val storageRoot = remember { Environment.getExternalStorageDirectory() }
+    val pathParts = remember(currentPath, storageRoot) {
+        val folders = generateSequence(File(currentPath)) { it.parentFile }
+            .takeWhile { it.name.isNotEmpty() }
+            .toList()
+            .asReversed()
+        val rootIndex = folders.indexOf(storageRoot)
+        if (rootIndex >= 0) folders.drop(rootIndex) else folders
     }
     
     Row(
@@ -54,7 +60,7 @@ fun FilePathBreadcrumb(
             )
         }
         
-        pathParts.forEachIndexed { index, part ->
+        pathParts.forEachIndexed { index, folder ->
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
@@ -62,48 +68,16 @@ fun FilePathBreadcrumb(
                 modifier = Modifier.padding(horizontal = 2.dp)
             )
             
-            if (index == pathParts.size - 1) {
-                Text(
-                    text = part,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable { onPathClick(part) }
-                )
-            } else {
-                Text(
-                    text = part,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable { 
-                        val targetPath = pathParts.take(index + 1).joinToString("/")
-                        onPathClick(generateFullPath(pathParts.take(index + 1)))
-                    }
-                )
-            }
+            val current = index == pathParts.lastIndex
+            Text(
+                text = if (folder == storageRoot) "Storage" else folder.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (current) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (current) Modifier else Modifier.clickable { onPathClick(folder.absolutePath) }
+            )
         }
-    }
-}
-
-private fun generatePathParts(path: String): List<String> {
-    val storagePath = Environment.getExternalStorageDirectory().absolutePath
-    return if (path.startsWith(storagePath)) {
-        val relativePath = path.removePrefix(storagePath)
-        listOf("Storage") + relativePath.split("/").filter { it.isNotEmpty() }
-    } else {
-        path.split("/").filter { it.isNotEmpty() }
-    }
-}
-
-private fun generateFullPath(parts: List<String>): String {
-    val storagePath = Environment.getExternalStorageDirectory().absolutePath
-    return if (parts.first() == "Storage") {
-        storagePath + "/" + parts.drop(1).joinToString("/")
-    } else {
-        parts.joinToString("/")
     }
 }

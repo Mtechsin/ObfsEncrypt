@@ -30,6 +30,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.obfs.encrypt.crypto.EncryptionHelper
 
+private val IMAGES_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "heic", "raw")
+private val VIDEOS_EXTENSIONS = setOf("mp4", "avi", "mkv", "mov", "wmv", "flv", "webm", "m4v")
+private val DOCUMENTS_EXTENSIONS = setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "csv", "json", "xml", "html", "htm")
+
 enum class FileFilter(val label: String, val icon: ImageVector) {
     ALL("All", Icons.Outlined.FilterList),
     IMAGES("Images", Icons.Outlined.Image),
@@ -118,15 +122,15 @@ private fun FilterChip(
 }
 
 fun shouldIncludeFile(fileName: String, isDirectory: Boolean, filter: FileFilter): Boolean {
-    if (isDirectory) return true // Always show directories
+    if (isDirectory || filter == FileFilter.ALL) return true // Always show directories
     
     val extension = fileName.substringAfterLast('.', "").lowercase()
     
     return when (filter) {
         FileFilter.ALL -> true
-        FileFilter.IMAGES -> extension in listOf("jpg", "jpeg", "png", "gif", "bmp", "webp", "svg", "heic", "raw")
-        FileFilter.VIDEOS -> extension in listOf("mp4", "avi", "mkv", "mov", "wmv", "flv", "webm", "m4v")
-        FileFilter.DOCUMENTS -> extension in listOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "odt", "csv", "json", "xml", "html", "htm")
+        FileFilter.IMAGES -> extension in IMAGES_EXTENSIONS
+        FileFilter.VIDEOS -> extension in VIDEOS_EXTENSIONS
+        FileFilter.DOCUMENTS -> extension in DOCUMENTS_EXTENSIONS
         FileFilter.ENCRYPTED -> extension == "obfs"
     }
 }
